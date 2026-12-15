@@ -40,3 +40,22 @@ test('并发保存使用独立临时文件名且可正常重新读取',async()=>
 test('并发登记相同目录只成功一次且持久化一致',async()=>{const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{const r=new Registry(path.join(d,'registry.json'));const results=await Promise.allSettled([r.add({root:d,name:'first'}),r.add({root:d,name:'second'})]);assert.equal(results.filter(x=>x.status==='fulfilled').length,1);assert.equal(results.filter(x=>x.status==='rejected'&&x.reason.status===409).length,1);const loaded=new Registry(r.file);await loaded.load();assert.equal(loaded.projects.length,1)}finally{await rm(d,{recursive:true,force:true})}});
 test('并发写入失败不误删后续成功的项目',async()=>{const d=await mkdtemp(path.join(os.tmpdir(),'am-'));const a=path.join(d,'a'),b=path.join(d,'b');await mkdir(a);await mkdir(b);try{const r=new Registry(path.join(d,'registry.json'));const original=r.save.bind(r);let count=0;r.save=async()=>{if(++count===1)throw Error('first write failed');return original()};const result=await Promise.allSettled([r.add({root:a}),r.add({root:b})]);assert.equal(result[0].status,'rejected');assert.equal(result[1].status,'fulfilled');assert.deepEqual(r.projects.map(x=>x.root),[b]);const loaded=new Registry(r.file);await loaded.load();assert.deepEqual(loaded.projects.map(x=>x.root),[b])}finally{await rm(d,{recursive:true,force:true})}});
 test('同项目并发新增服务不会发生保存覆盖',async()=>{const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{const r=new Registry(path.join(d,'registry.json'));const p=await r.add({root:d});await Promise.all([r.addService(p.id,{name:'a',executable:process.execPath,args:[]}),r.addService(p.id,{name:'b',executable:process.execPath,args:[]})]);const loaded=new Registry(r.file);await loaded.load();assert.deepEqual(loaded.projects[0].services.map(x=>x.name),['a','b'])}finally{await rm(d,{recursive:true,force:true})}});
+
+test('递归识别嵌套 Windows 启动脚本和 Node 子项目',async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-discovery-'));
+ try{
+  const nested=path.join(d,'apps','desktop');await mkdir(nested,{recursive:true});
+  await writeFile(path.join(nested,'启动.bat'),'@echo off\n');
+  await writeFile(path.join(nested,'package.json'),JSON.stringify({name:'desktop',scripts:{'dev:tauri':'tauri dev'}}));
+  const {suggestServices}=await import('../src/core.js');
+  const result=await suggestServices(d);
+  assert.ok(result.suggestions.some(s=>s.source.includes('启动.bat')));
+  assert.ok(result.suggestions.some(s=>s.source.includes('package.json')&&s.args.includes('dev:tauri')));
+ }finally{await rm(d,{recursive:true,force:true})}
+});
+test('无监听端口的正常运行进程不被误判为启动失败',async()=>{
+ const {checkService}=await import('../src/core.js');
+ const r={state:()=>({state:'running',detectedPort:null})};
+ const result=await checkService({id:'no-port',port:null},r);
+ assert.equal(result.health,'running-no-port');assert.equal(result.webUrl,null);
+});

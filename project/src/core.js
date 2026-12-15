@@ -19,26 +19,56 @@ export async function inspect(root,{limit=1200,depth=4}={}) {
  }}
  await walk(base,0);return {root:base,files:found,hints,scanned:count,truncated,warning:'仅静态读取清单，不执行代码；此结果不是漏洞审计'};
 }
-// Read-only launch suggestions: inspect manifests and existing launch scripts, never execute them.
-export async function suggestServices(root){
- const base=await rootPath(root);const suggestions=[];const seen=new Set();
- const add=s=>{const key=s.cwd+'|'+s.executable+'|'+s.args.join(' ');if(!seen.has(key)){seen.add(key);suggestions.push({...s,id:crypto.randomUUID(),port:null})}};
- const dirs=[base];for(const name of ['project','app','server','backend','frontend','web']){
-  const sub=path.join(base,name);try{if((await fs.stat(sub)).isDirectory())dirs.push(sub)}catch{}
- }
- for(const dir of dirs){
-  const pkg=path.join(dir,'package.json');
-  try{if((await fs.stat(pkg)).size<=128*1024){
-   const json=JSON.parse(await fs.readFile(pkg,'utf8'));const scripts=json.scripts||{};
-   for(const name of ['start','dev','serve','preview'])if(typeof scripts[name]==='string'){
-    add({name:(json.name||path.basename(dir))+' · '+name,cwd:dir,executable:'npm.cmd',args:['run',name],source:path.relative(base,pkg)||'package.json',reason:'检测到 package.json scripts.'+name});
-   }
-  }}catch{}
-  for(const file of ['start.cmd','start.bat','run.cmd','run.bat','启动.cmd','启动.bat']){
-   const script=path.join(dir,file);try{if((await fs.stat(script)).isFile())add({name:path.basename(dir)+' · '+file,cwd:dir,executable:'cmd.exe',args:['/d','/c',script],source:path.relative(base,script),reason:'发现现有 Windows 启动脚本'})}catch{}
+// Bounded read-only discovery; never execute a discovered script during scanning.
+export async function suggestServices(root,{maxEntries=1800,maxDepth=6}={}){
+ const base=await rootPath(root),suggestions=[],seen=new Set(),dirs=[];
+ const add=s=>{const key=[s.cwd,s.executable,...s.args].join('|').toLowerCase();if(!seen.has(key)&&suggestions.length<80){seen.add(key);suggestions.push({...s,id:crypto.randomUUID(),port:s.port||null})}};
+ let scanned=0,truncated=false;
+ async function walk(dir,depth){
+  if(depth>maxDepth||scanned>=maxEntries){truncated=true;return}
+  dirs.push(dir);let entries;
+  try{entries=await fs.readdir(dir,{withFileTypes:true})}catch{return}
+  for(const entry of entries){
+   if(++scanned>maxEntries){truncated=true;break}
+   if(entry.isSymbolicLink())continue;
+   if(entry.isDirectory()&&!EXCLUDE.has(entry.name.toLowerCase())&&!SECRET.test(entry.name))await walk(path.join(dir,entry.name),depth+1);
   }
  }
- return {suggestions:suggestions.slice(0,30),warning:'仅读取清单与检查脚本是否存在；未执行任何命令。建议需人工确认，可能包含不可信启动行为。'};
+ await walk(base,0);
+ for(const dir of dirs){
+  let entries;try{entries=await fs.readdir(dir,{withFileTypes:true})}catch{continue}
+  const names=new Set(entries.filter(e=>e.isFile()&&!e.isSymbolicLink()).map(e=>e.name));
+  const relative=file=>path.relative(base,path.join(dir,file)).replaceAll('\\','/');
+  const pkg=path.join(dir,'package.json');
+  if(names.has('package.json'))try{
+   if((await fs.stat(pkg)).size<131072){
+    const json=JSON.parse(await fs.readFile(pkg,'utf8'));const scripts=json.scripts||{};
+    for(const key of ['start','dev','serve','preview','dev:tauri','tauri','desktop','start:desktop']){
+     if(typeof scripts[key]!=='string')continue;
+     add({name:(json.name||path.basename(dir))+' · '+key,cwd:dir,executable:process.platform==='win32'?'npm.cmd':'npm',args:['run',key],source:relative('package.json'),reason:'Node scripts.'+key,port:null});
+    }
+   }
+  }catch{}
+  for(const entry of entries){
+   if(!entry.isFile()||entry.isSymbolicLink())continue;
+   const file=entry.name,ext=path.extname(file).toLowerCase();
+   if(SECRET.test(file))continue;
+   if((ext==='.bat'||ext==='.cmd')&&!/^(install|setup|uninstall|clean|build|test|update|sync|deploy|remove|delete)[._-]/i.test(file)){
+    add({name:path.basename(dir)+' · '+file,cwd:dir,executable:'cmd.exe',args:['/d','/c',path.join(dir,file)],source:relative(file),reason:'发现 Windows 批处理入口（需确认用途）',port:null});
+   }
+   if(ext==='.exe'&&/(start|launch|server|desktop|app|run)/i.test(file)&&!/(uninstall|setup|update)/i.test(file)){
+    add({name:path.basename(dir)+' · '+file,cwd:dir,executable:path.join(dir,file),args:[],source:relative(file),reason:'发现可能的可执行入口（需确认用途）',port:null});
+   }
+  }
+  if(names.has('Cargo.toml'))add({name:path.basename(dir)+' · Rust (待确认)',cwd:dir,executable:'cargo',args:['run'],source:relative('Cargo.toml'),reason:'检测到 Rust 清单；仅候选命令，可能不是服务',port:null});
+  if(names.has('pyproject.toml')||names.has('requirements.txt')){
+   for(const file of ['main.py','app.py','server.py','manage.py']){
+    if(names.has(file))add({name:path.basename(dir)+' · '+file,cwd:dir,executable:'python',args:[file],source:relative(file),reason:'检测到 Python 入口候选，需确认依赖与参数',port:null});
+   }
+  }
+  if(names.has('go.mod')&&names.has('main.go'))add({name:path.basename(dir)+' · Go',cwd:dir,executable:'go',args:['run','.'],source:relative('main.go'),reason:'检测到 Go main.go 候选',port:null});
+ }
+ return {suggestions,scanned,truncated,warning:'仅扫描文件名与受限 package.json 清单，不执行脚本；候选入口不保证可运行。启动前必须人工确认。'};
 }
 export class Registry {
  constructor(file){this.file=file;this.projects=[];this.writeQueue=Promise.resolve()}
@@ -52,15 +82,15 @@ export class Registry {
 export class Runner {
  constructor(){this.live=new Map();this.history=new Map();this.subscribers=new Set();this.pending=new Set();this.stopping=new Set()}
  emit(event){const safe={...event,at:new Date().toISOString()};if(safe.line)safe.line=sanitize(safe.line);for(const cb of this.subscribers)cb(safe)}
- state(s){const p=this.live.get(s.id);return p?{state:p.state,pid:p.child.pid,startedAt:p.startedAt,exitCode:p.exitCode}:this.history.get(s.id)||{state:'stopped'}}
+ state(s){const p=this.live.get(s.id);return p?{state:p.state,pid:p.child.pid,startedAt:p.startedAt,exitCode:p.exitCode,detectedPort:p.detectedPort,lastError:p.lastError}:this.history.get(s.id)||{state:'stopped'}}
  logs(s){return this.live.get(s.id)?.lines||this.history.get(s.id)?.lines||[]}
  async start(s){if(this.pending.has(s.id)||this.stopping.has(s.id)||this.live.has(s.id))throw fail(409,'服务已启动或正在操作');this.pending.add(s.id);try{if(s.port&&await portBusy(s.port))throw fail(409,'端口已被占用，禁止误杀外部服务');
- const child=spawn(s.executable,s.args,{cwd:s.cwd,env:process.env,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe'],detached:false});const item={child,state:'starting',startedAt:new Date().toISOString(),lines:[],exitCode:null};this.live.set(s.id,item);
- const push=(kind,chunk)=>{for(const line of String(chunk).split(/\r?\n/)){if(!line)continue;const value=sanitize(line).slice(0,4000);item.lines.push({kind,line:value,at:new Date().toISOString()});if(item.lines.length>500)item.lines.shift();this.emit({type:'log',serviceId:s.id,kind,line:value})}};
+ const child=spawn(s.executable,s.args,{cwd:s.cwd,env:process.env,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe'],detached:false});const item={child,state:'starting',startedAt:new Date().toISOString(),lines:[],exitCode:null,detectedPort:null,lastError:null};this.live.set(s.id,item);
+ const push=(kind,chunk)=>{for(const line of String(chunk).split(/\r?\n/)){if(!line)continue;const value=sanitize(line).slice(0,4000);const match=value.match(/(?:https?:\/\/(?:localhost|127\.0\.0\.1):|(?:listening|port|端口)\s*(?:on|at|:|=|为)?\s*)(\d{2,5})/i);if(match&&Number(match[1])<=65535){item.detectedPort=Number(match[1]);this.emit({type:'port',serviceId:s.id,port:item.detectedPort})}item.lines.push({kind,line:value,at:new Date().toISOString()});if(item.lines.length>500)item.lines.shift();this.emit({type:'log',serviceId:s.id,kind,line:value})}};
  child.stdout.on('data',b=>push('stdout',b));child.stderr.on('data',b=>push('stderr',b));
  child.on('spawn',()=>{if(item.state==='starting')item.state='running';this.emit({type:'state',serviceId:s.id,state:item.state,pid:child.pid})});
- child.on('error',e=>{push('error',e.message);item.state='failed';this.emit({type:'state',serviceId:s.id,state:'failed'})});
- child.on('close',(code,signal)=>{item.exitCode=code;item.state=code===0||item.state==='stopping'?'stopped':'failed';this.history.set(s.id,{state:item.state,exitCode:code,lines:item.lines,stoppedAt:new Date().toISOString()});if(this.live.get(s.id)===item)this.live.delete(s.id);this.stopping.delete(s.id);this.emit({type:'state',serviceId:s.id,state:item.state,exitCode:code,signal})});
+ child.on('error',e=>{push('error',e.message);item.state='failed';item.lastError=sanitize(e.message);this.emit({type:'state',serviceId:s.id,state:'failed',error:item.lastError})});
+ child.on('close',(code,signal)=>{item.exitCode=code;item.state=code===0||item.state==='stopping'?'stopped':'failed';this.history.set(s.id,{state:item.state,exitCode:code,lines:item.lines,detectedPort:item.detectedPort,lastError:item.lastError||((code!==0&&item.state!=='stopped')?'进程退出，退出码 '+String(code??signal):null),stoppedAt:new Date().toISOString()});if(this.live.get(s.id)===item)this.live.delete(s.id);this.stopping.delete(s.id);this.emit({type:'state',serviceId:s.id,state:item.state,exitCode:code,signal})});
  return {state:'starting',pid:child.pid||null}}finally{this.pending.delete(s.id)}}
  async stop(s){
   if(this.pending.has(s.id)||this.stopping.has(s.id))throw fail(409,'服务正在操作');
@@ -99,4 +129,14 @@ export class Runner {
  }
 }
 export function portBusy(port){return new Promise(resolve=>{const s=net.connect({host:'127.0.0.1',port,timeout:800});s.once('connect',()=>{s.destroy();resolve(true)});s.once('error',()=>resolve(false));s.once('timeout',()=>{s.destroy();resolve(false)})})}
-export async function checkService(service,runner){const state=runner.state(service);const port=service.port?await portBusy(service.port):null;return {serviceId:service.id,process:state,port:{number:service.port,reachable:port},health:state.state==='running'?(service.port?(port?'running':'degraded'):'running'):(state.state==='stopped'?'stopped':'unknown'),checkedAt:new Date().toISOString()}}
+export async function checkService(service,runner){
+ const state=runner.state(service);const number=service.port||state.detectedPort||null;
+ const reachable=number&&state.state==='running'?await portBusy(number):null;
+ let webUrl=null;
+ if(reachable){
+  const url='http://127.0.0.1:'+number+'/';
+  webUrl=await new Promise(resolve=>{const req=http.get(url,{timeout:800},res=>{res.resume();resolve(url)});req.on('error',()=>resolve(null));req.on('timeout',()=>{req.destroy();resolve(null)})});
+ }
+ const health=state.state==='failed'?'failed':state.state==='stopped'?'stopped':state.state==='running'?(number?(reachable?'running':'degraded'):'running-no-port'):'starting';
+ return {serviceId:service.id,process:state,port:{number,reachable,source:service.port?'configured':state.detectedPort?'output':'unknown'},webUrl,health,checkedAt:new Date().toISOString()};
+}

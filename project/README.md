@@ -4,9 +4,9 @@
 
 ## 已提交的实际功能
 - Web 可视化项目/服务卡片，本机免口令进入，实时 SSE 事件。
-- Windows 原生文件夹选择登记项目；只读识别 package.json 的 start/dev/serve/preview 脚本及常见 .cmd/.bat 启动入口，提供一键确认导入。未识别时可展开高级配置，通过文件选择器指定 .exe/.cmd/.bat。
+- Windows 原生文件夹选择登记项目；受限递归识别子目录中的 package.json 脚本、Windows .cmd/.bat/.exe 入口以及 Rust/Python/Go 候选入口 启动入口，提供一键确认导入。未识别时可展开高级配置，通过文件选择器指定 .exe/.cmd/.bat。
 - 启动、停止、重启**本次 A.Manage 进程中启动**的服务；输出/错误日志保留最近 500 行。
-- 进程与端口检查；只读静态扫描 package.json、Compose、Cargo、Python、Go 等清单。
+- 启动状态区分运行、退出与失败；输出日志中的本机端口可识别并按需探测，确认 HTTP 响应后才显示可点击 Web 地址；无端口的正常运行进程不会误判失败。进程与端口检查；只读静态扫描 package.json、Compose、Cargo、Python、Go 等清单。
 - 版本化 API、动作确认标头、幂等键、默认回环监听和基础日志脱敏。
 - 正式工程测试文件 `tests/core.test.js`；尚未在用户目标环境执行。
 
