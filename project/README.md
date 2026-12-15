@@ -1,5 +1,43 @@
-# 正式工程入口
+# A.Manage 正式工程｜第一阶段首批实现
 
-当前状态：尚未建立产品源码，**不创建占位可执行产品或独立测试工程**。
+> v0.1.0｜Node.js 22+｜浏览器 Web UI + 本机 HTTP API + 原生进程执行器｜无第三方运行依赖
 
-待用户指定首个实施阶段后，依据[唯一完整方案](../方案/项目完整方案.md)在本目录建立正式 Tauri/Rust/TypeScript 工程（技术选型先核验）。测试代码与正式工程同仓维护；不启用未经授权的 GitHub Actions/CI。不得将本地数据库、日志、凭据或真实配置提交到 Git。
+## 已提交的实际功能
+- Web 可视化项目/服务卡片，访问口令登录，实时 SSE 事件。
+- 注册多个已存在的项目目录；保存服务可执行文件、参数、工作目录与可选端口。
+- 启动、停止、重启**本次 A.Manage 进程中启动**的服务；输出/错误日志保留最近 500 行。
+- 进程与端口检查；只读静态扫描 package.json、Compose、Cargo、Python、Go 等清单。
+- 版本化 API、动作确认标头、幂等键、默认回环监听和基础日志脱敏。
+- 正式工程测试文件 `tests/core.test.js`；尚未在用户目标环境执行。
+
+## 架构决定
+第一阶段先以 **Node.js 22+ 标准库**实现 Web 控制端与本机执行器的同进程部署形态（逻辑模块分离），降低 Windows 上首次运行和依赖安装成本。Web UI 为原生 HTML/CSS/JS；配置存储 JSON 文件（原子重命名），不引入 SQLite/Tauri/Rust 的首期安装前置条件。此为可升级的正式工程，不是演示替代版。后续可将 `core.js` 执行器迁至独立 Rust/Windows 服务，API 契约和 Web UI 保持稳定。
+
+## 当前限制（必须知悉）
+- **仅限本机单用户使用**，默认监听 `127.0.0.1:4178`；未做公网暴露、多用户 RBAC、远程执行、完整 SAST、容器编排或安全审计。
+- 进程仅在当前 A.Manage 实例内持有句柄；应用重启后不接管旧进程。Windows 上 `SIGTERM`/子进程树行为仍须真实环境验证，当前不得声称已保证停止整个进程树。
+- 当前启动参数 UI 以空格拆分，含空格参数需后续增强为结构化编辑；API 已支持 JSON 字符串数组。
+- 口令可通过环境变量 `A_MANAGE_TOKEN` 设置，未设置时每次启动生成临时口令并打印到本机控制台。Cookie 为 HttpOnly/SameSite=Strict；仅回环 HTTP 模式，不适用于公网。
+- JSON 文件配置不是最终商用持久化方案；后续需数据库迁移、权限隔离、审计持久化、服务代理与打包签名。
+- 封装目前具备版本化工程和 Node 启动入口，**尚未交付独立 EXE/安装包**；此项仍是第一阶段待完成任务。
+
+## 运行与验证（由用户在已核验环境执行）
+按中央本地运行环境规范先核验本项目实际本地目录、Node 版本及资产登记。不得自行安装软件或改动同步脚本。下列命令以用户核验后的实际项目路径为前置条件：
+
+```powershell
+Set-Location '【用户核验的 A.Manage 正式仓库路径】\project'
+node --version
+node --check .\src\server.js
+node --check .\src\core.js
+node --check .\web\app.js
+node --test .\tests\core.test.js
+node .\src\server.js
+Write-Output '执行报告：请记录 Node 版本、命令退出码、Web 地址、测试结果和错误。'
+```
+
+浏览器打开 `http://127.0.0.1:4178`，使用控制台口令进入；先添加真实项目目录，再添加可执行文件及参数。**启动操作会执行用户配置的真实命令**，请仅登记可信项目及确认过的命令。
+
+## 规划接口
+`GET /healthz`、`POST /api/v1/session`、`GET/POST /api/v1/projects`、`POST /api/v1/projects/:id/services`、`POST /api/v1/projects/:id/scan`、`GET /api/v1/services/:id/check`、`GET /api/v1/services/:id/logs`、`POST /api/v1/services/:id/operations`、`GET /api/v1/events`。所有非登录 API 要求已授权；变更操作必须提供 `x-am-action: confirmed`，操作 API 另需 `Idempotency-Key`。
+
+后续实施与风险见 [项目完整方案](../方案/项目完整方案.md)。
