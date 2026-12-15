@@ -3,7 +3,7 @@
 > v0.1.0｜Node.js 22+｜浏览器 Web UI + 本机 HTTP API + 原生进程执行器｜无第三方运行依赖
 
 ## 已提交的实际功能
-- Web 可视化项目/服务卡片，访问口令登录，实时 SSE 事件。
+- Web 可视化项目/服务卡片，本机免口令进入，实时 SSE 事件。
 - 注册多个已存在的项目目录；保存服务可执行文件、参数、工作目录与可选端口。
 - 启动、停止、重启**本次 A.Manage 进程中启动**的服务；输出/错误日志保留最近 500 行。
 - 进程与端口检查；只读静态扫描 package.json、Compose、Cargo、Python、Go 等清单。
@@ -17,7 +17,7 @@
 - Windows 停止服务采用针对**当前实例持有的子进程 PID** 的 `taskkill.exe /PID ... /T /F`，以覆盖常见 Node/npm 子进程树；这是强制终止，可能丢失进程未保存数据。需在真实 Windows 环境验收，不适用于要求优雅关闭的服务。
 - 停止/重启增加操作冲突保护；相同幂等键的并发请求复用同一操作，避免重复执行。
 - 新增项目/服务时如果配置持久化失败，会回滚内存变更，避免界面显示未保存数据。
-- 登录接口加入 Origin 校验；目前仍仅限本机单用户，不代表完成商用安全审核。
+- 本机回环模式免口令，保留 Origin、Host 检查与操作确认；同机其他进程仍可访问接口，不适用于不可信的共享电脑。
 
 ## 并发登记可靠性（V0.9.2）
 - 同一 Registry 实例中的项目/服务登记写入按提交顺序串行执行；保存失败只回滚对应对象，不会误删其他并发提交。
@@ -39,13 +39,13 @@
 - **仅限本机单用户使用**，默认监听 `127.0.0.1:4178`；未做公网暴露、多用户 RBAC、远程执行、完整 SAST、容器编排或安全审计。
 - 进程仅在当前 A.Manage 实例内持有句柄；应用重启后不接管旧进程。Windows 上 `SIGTERM`/子进程树行为仍须真实环境验证，当前不得声称已保证停止整个进程树。
 - 当前启动参数 UI 以空格拆分，含空格参数需后续增强为结构化编辑；API 已支持 JSON 字符串数组。
-- 口令可通过环境变量 `A_MANAGE_TOKEN` 设置，未设置时每次启动生成临时口令并打印到本机控制台。Cookie 为 HttpOnly/SameSite=Strict；仅回环 HTTP 模式，不适用于公网。
+- 本机免口令打开控制台；API 限制回环 Host/Origin，写操作要求确认标头。共享电脑上的其他本机程序仍可能访问控制接口，商用或远程场景必须另做鉴权。
 - JSON 文件配置不是最终商用持久化方案；后续需数据库迁移、权限隔离、审计持久化、服务代理与打包签名。
 - 封装目前具备版本化工程和 Node 启动入口，**尚未交付独立 EXE/安装包**；此项仍是第一阶段待完成任务。
 
 ## Windows 快速启动入口（本轮新增，待实机验收）
 - 在仓库 `project/` 目录双击 `启动 A.Manage.cmd`：检查 Node.js 22+，启动本机服务；健康接口返回 200 后调用 Windows Explorer 打开默认浏览器。
-- 浏览器打开前不会自动扫描项目、检查端口或读取数据库；服务仍使用本机 `127.0.0.1:4178` 和控制台临时口令。
+- 浏览器打开前不会自动扫描项目、检查端口或读取数据库；服务仍使用本机 `127.0.0.1:4178` 。
 - 也可执行 `npm run launch`。该入口依赖本机已安装的 Node.js，**不是独立 EXE 或安装包**；第 09 项仍为开发中，不能算完成。
 - 启动前会检测本机端口是否已被占用；如被占用则明确报错并退出，**不会打开可能属于其他进程的 Web 页面**。等待健康就绪超时则终止本次启动的服务。
 - 该预检降低误连风险，但不替代独立进程身份校验；启动前后仍存在短暂端口竞争窗口，需实机验证。
@@ -64,9 +64,9 @@ node .\src\server.js
 Write-Output '执行报告：请记录 Node 版本、命令退出码、Web 地址、测试结果和错误。'
 ```
 
-浏览器打开 `http://127.0.0.1:4178`，使用控制台口令进入；先添加真实项目目录，再添加可执行文件及参数。**启动操作会执行用户配置的真实命令**，请仅登记可信项目及确认过的命令。
+浏览器打开 `http://127.0.0.1:4178`，无需口令进入；先添加真实项目目录，再添加可执行文件及参数。**启动操作会执行用户配置的真实命令**，请仅登记可信项目及确认过的命令。
 
 ## 规划接口
-`GET /healthz`、`POST /api/v1/session`、`GET/POST /api/v1/projects`、`POST /api/v1/projects/:id/services`、`POST /api/v1/projects/:id/scan`、`GET /api/v1/services/:id/check`、`GET /api/v1/services/:id/logs`、`POST /api/v1/services/:id/operations`、`GET /api/v1/events`。所有非登录 API 要求已授权；变更操作必须提供 `x-am-action: confirmed`，操作 API 另需 `Idempotency-Key`。
+`GET /healthz`、`POST /api/v1/session`、`GET/POST /api/v1/projects`、`POST /api/v1/projects/:id/services`、`POST /api/v1/projects/:id/scan`、`GET /api/v1/services/:id/check`、`GET /api/v1/services/:id/logs`、`POST /api/v1/services/:id/operations`、`GET /api/v1/events`。API 仅限回环访问；变更操作必须提供 `x-am-action: confirmed`，操作 API 另需 `Idempotency-Key`。
 
 后续实施与风险见 [项目完整方案](../方案/项目完整方案.md)。
