@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,writeFile,mkdir,rm} from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {inspect,Registry,sanitize} from '../src/core.js';
+import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,writeFile,mkdir,rm} from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {inspect,Registry,Runner,sanitize} from '../src/core.js';
 test('敏感日志脱敏',()=>{assert.equal(sanitize('token=abc123'),'token=[REDACTED]');assert.equal(sanitize('Bearer xyz'),'Bearer [REDACTED]')});
 test('只读扫描排除秘密目录、忽略符号链接和依赖目录',async()=>{const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{await writeFile(path.join(d,'package.json'),JSON.stringify({name:'sample',scripts:{start:'node app.js'}}));await mkdir(path.join(d,'node_modules'));await writeFile(path.join(d,'node_modules','package.json'),'{}');await mkdir(path.join(d,'secrets'));await writeFile(path.join(d,'secrets','package.json'),'{}');const report=await inspect(d);assert.deepEqual(report.files,['package.json']);assert.deepEqual(report.hints[0].scripts,['start'])}finally{await rm(d,{recursive:true,force:true})}});
 test('多项目登记和服务工作目录边界',async()=>{const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{const reg=new Registry(path.join(d,'config','registry.json'));const p=await reg.add({root:d,name:'one'});await assert.rejects(reg.add({root:d}),{status:409});await reg.addService(p.id,{executable:process.execPath,args:['--version'],cwd:d});assert.equal(reg.projects[0].services.length,1);const reg2=new Registry(reg.file);await reg2.load();assert.equal(reg2.projects.length,1)}finally{await rm(d,{recursive:true,force:true})}});
@@ -7,3 +7,30 @@ test('项目配置读入后保留内存快照且无需每次读盘',async()=>{co
 
 test('配置保存失败时回滚新增项目',async()=>{const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{const r=new Registry(path.join(d,'config','registry.json'));r.save=async()=>{throw Error('disk unavailable')};await assert.rejects(r.add({root:d,name:'rollback'}),/disk unavailable/);assert.equal(r.projects.length,0)}finally{await rm(d,{recursive:true,force:true})}});
 test('配置保存失败时回滚新增服务',async()=>{const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{const r=new Registry(path.join(d,'registry.json'));const p=await r.add({root:d});r.save=async()=>{throw Error('disk unavailable')};await assert.rejects(r.addService(p.id,{executable:process.execPath,args:[]}),/disk unavailable/);assert.equal(p.services.length,0)}finally{await rm(d,{recursive:true,force:true})}});
+
+test('不存在的启动命令应清理占用并记录失败',async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-'));
+ try{
+  const runner=new Runner();const service={id:'missing-command',cwd:d,executable:'a-manage-command-not-found-83472',args:[],port:null};
+  await runner.start(service);
+  await new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>reject(Error('close event timeout')),3000);
+   const cb=e=>{if(e.type==='state'&&e.serviceId===service.id&&e.state==='failed'&&!runner.live.has(service.id)){clearTimeout(timer);runner.subscribers.delete(cb);resolve()}};
+   runner.subscribers.add(cb);
+  });
+  assert.equal(runner.state(service).state,'failed');
+ }finally{await rm(d,{recursive:true,force:true})}
+});
+test('同一服务并发启动只能成功一次',async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-'));const runner=new Runner();
+ const service={id:'single-instance',cwd:d,executable:process.execPath,args:['-e','setTimeout(()=>{},30000)'],port:null};
+ try{
+  const results=await Promise.allSettled([runner.start(service),runner.start(service)]);
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(results.filter(r=>r.status==='rejected'&&r.reason.status===409).length,1);
+ }finally{
+  const item=runner.live.get(service.id);
+  if(item){item.child.kill('SIGKILL');await new Promise(resolve=>item.child.once('close',resolve))}
+  await rm(d,{recursive:true,force:true});
+ }
+});

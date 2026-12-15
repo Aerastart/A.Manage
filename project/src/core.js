@@ -38,7 +38,7 @@ export class Runner {
  child.stdout.on('data',b=>push('stdout',b));child.stderr.on('data',b=>push('stderr',b));
  child.on('spawn',()=>{if(item.state==='starting')item.state='running';this.emit({type:'state',serviceId:s.id,state:item.state,pid:child.pid})});
  child.on('error',e=>{push('error',e.message);item.state='failed';this.emit({type:'state',serviceId:s.id,state:'failed'})});
- child.on('exit',(code,signal)=>{item.exitCode=code;item.state=code===0||item.state==='stopping'?'stopped':'failed';this.history.set(s.id,{state:item.state,exitCode:code,lines:item.lines,stoppedAt:new Date().toISOString()});this.live.delete(s.id);this.stopping.delete(s.id);this.emit({type:'state',serviceId:s.id,state:item.state,exitCode:code,signal})});
+ child.on('close',(code,signal)=>{item.exitCode=code;item.state=code===0||item.state==='stopping'?'stopped':'failed';this.history.set(s.id,{state:item.state,exitCode:code,lines:item.lines,stoppedAt:new Date().toISOString()});if(this.live.get(s.id)===item)this.live.delete(s.id);this.stopping.delete(s.id);this.emit({type:'state',serviceId:s.id,state:item.state,exitCode:code,signal})});
  return {state:'starting',pid:child.pid||null}}finally{this.pending.delete(s.id)}}
  async stop(s){
   if(this.pending.has(s.id)||this.stopping.has(s.id))throw fail(409,'服务正在操作');
@@ -68,9 +68,9 @@ export class Runner {
   if(item){
    await this.stop(s);
    if(this.live.get(s.id)===item)await new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>{item.child.removeListener('exit',done);reject(fail(409,'停止超时，拒绝重复启动'))},10000);
+    const timer=setTimeout(()=>{item.child.removeListener('close',done);reject(fail(409,'停止超时，拒绝重复启动'))},10000);
     const done=()=>{clearTimeout(timer);resolve()};
-    item.child.once('exit',done);
+    item.child.once('close',done);
    });
   }
   return this.start(s);

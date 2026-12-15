@@ -29,7 +29,7 @@ const route=async(req,res)=>{
  if(url==='/api/v1/session'&&method==='POST'){if(!originOK(req))throw fail(403,'Origin 不允许');const body=await read(req);const a=Buffer.from(String(body.token||''));const b=Buffer.from(token);if(a.length!==b.length||!crypto.timingSafeEqual(a,b))throw fail(401,'访问口令错误');const sid=crypto.randomBytes(32).toString('hex');sessions.set(sid,Date.now()+8*3600000);res.setHeader('set-cookie','am_session='+sid+'; HttpOnly; SameSite=Strict; Path=/');return json(res,200,{ok:true})}
  const cookie=String(req.headers.cookie||'').match(/(?:^|;\s*)am_session=([a-f0-9]{64})(?:;|$)/);const session=cookie&&sessions.get(cookie[1]);const authorized=auth(req)||(session&&session>Date.now());
  if(url.startsWith('/api/')){if(!authorized)throw fail(401,'未授权');if(!originOK(req))throw fail(403,'Origin 不允许');if(method!=='GET'&&req.headers['x-am-action']!=='confirmed')throw fail(403,'操作必须由明确确认的客户端提交');
- if(url==='/api/v1/projects'&&method==='GET')return json(res,200,{projects:registry.projects.map(p=>({...p,services:p.services.map(s=>({...s,runtime:runner.state(s)}))}))});
+ if(url==='/api/v1/projects'&&method==='GET')return json(res,200,{projects:projectsSnapshot()});
  if(url==='/api/v1/projects'&&method==='POST'){const project=await registry.add(await read(req));invalidate();return json(res,201,{project})}
  let m=url.match(/^\/api\/v1\/projects\/([^/]+)\/services$/);if(m&&method==='POST'){const service=await registry.addService(m[1],await read(req));invalidate();return json(res,201,{service})}
  m=url.match(/^\/api\/v1\/projects\/([^/]+)\/scan$/);if(m&&method==='POST'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');return json(res,200,{report:await inspect(p.root)})}
