@@ -34,3 +34,5 @@ test('同一服务并发启动只能成功一次',async()=>{
   await rm(d,{recursive:true,force:true});
  }
 });
+
+test('并发保存使用独立临时文件名且可正常重新读取',async()=>{const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{const r=new Registry(path.join(d,'registry.json'));await r.add({root:d});await Promise.all([r.save(),r.save()]);const copy=new Registry(r.file);await copy.load();assert.equal(copy.projects.length,1)}finally{await rm(d,{recursive:true,force:true})}});
