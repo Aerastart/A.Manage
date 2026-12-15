@@ -1,0 +1,7 @@
+# A.Manage 本地资产登记；仅已核验事实，不代表资源已存在。
+project_id: A_MANAGE
+repository: Aerastart/A.Manage
+last_reviewed: "2026-12-15"
+local_project_path: null # 待用户核验；禁止推断为 E:\A\A.Manage
+resources: [] # 当前尚无已核验的本项目本地资产
+notes: "实际路径、工具版本、服务/端口/数据库/容器/网络/卷及配置位置在用户执行环境核验后登记；禁止保存秘密内容。"
