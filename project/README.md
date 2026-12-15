@@ -4,7 +4,7 @@
 
 ## 已提交的实际功能
 - Web 可视化项目/服务卡片，本机免口令进入，实时 SSE 事件。
-- 通过 Windows 原生文件夹选择窗口登记多个已存在的项目目录；保存服务可执行文件、参数、工作目录与可选端口。
+- Windows 原生文件夹选择登记项目；只读识别 package.json 的 start/dev/serve/preview 脚本及常见 .cmd/.bat 启动入口，提供一键确认导入。未识别时可展开高级配置，通过文件选择器指定 .exe/.cmd/.bat。
 - 启动、停止、重启**本次 A.Manage 进程中启动**的服务；输出/错误日志保留最近 500 行。
 - 进程与端口检查；只读静态扫描 package.json、Compose、Cargo、Python、Go 等清单。
 - 版本化 API、动作确认标头、幂等键、默认回环监听和基础日志脱敏。
@@ -64,9 +64,9 @@ node .\src\server.js
 Write-Output '执行报告：请记录 Node 版本、命令退出码、Web 地址、测试结果和错误。'
 ```
 
-浏览器打开 `http://127.0.0.1:4178`，无需口令进入；点击“浏览文件夹…”选择真实项目目录，再添加可执行文件及参数。**启动操作会执行用户配置的真实命令**，请仅登记可信项目及确认过的命令。
+浏览器打开 `http://127.0.0.1:4178`，无需口令进入；点击“浏览文件夹…”选择真实项目目录，点击“自动识别启动服务”并确认导入建议；仅无法识别时使用高级配置。**启动操作会执行用户配置的真实命令**，请仅登记可信项目及确认过的命令。
 
 ## 规划接口
-`GET /healthz`、`POST /api/v1/session`、`GET/POST /api/v1/projects`、`POST /api/v1/projects/:id/services`、`POST /api/v1/projects/:id/scan`、`GET /api/v1/services/:id/check`、`GET /api/v1/services/:id/logs`、`POST /api/v1/services/:id/operations`、`GET /api/v1/events`。API 仅限回环访问；变更操作必须提供 `x-am-action: confirmed`，操作 API 另需 `Idempotency-Key`。
+`GET /healthz`、`POST /api/v1/pick-directory`、`POST /api/v1/pick-executable`、`GET/POST /api/v1/projects`、`GET /api/v1/projects/:id/suggestions`、`POST /api/v1/projects/:id/services`、`POST /api/v1/projects/:id/scan`、`GET /api/v1/services/:id/check`、`GET /api/v1/services/:id/logs`、`POST /api/v1/services/:id/operations`、`GET /api/v1/events`。API 仅限回环访问；变更操作必须提供 `x-am-action: confirmed`，操作 API 另需 `Idempotency-Key`。
 
 后续实施与风险见 [项目完整方案](../方案/项目完整方案.md)。

@@ -19,6 +19,27 @@ export async function inspect(root,{limit=1200,depth=4}={}) {
  }}
  await walk(base,0);return {root:base,files:found,hints,scanned:count,truncated,warning:'仅静态读取清单，不执行代码；此结果不是漏洞审计'};
 }
+// Read-only launch suggestions: inspect manifests and existing launch scripts, never execute them.
+export async function suggestServices(root){
+ const base=await rootPath(root);const suggestions=[];const seen=new Set();
+ const add=s=>{const key=s.cwd+'|'+s.executable+'|'+s.args.join(' ');if(!seen.has(key)){seen.add(key);suggestions.push({...s,id:crypto.randomUUID(),port:null})}};
+ const dirs=[base];for(const name of ['project','app','server','backend','frontend','web']){
+  const sub=path.join(base,name);try{if((await fs.stat(sub)).isDirectory())dirs.push(sub)}catch{}
+ }
+ for(const dir of dirs){
+  const pkg=path.join(dir,'package.json');
+  try{if((await fs.stat(pkg)).size<=128*1024){
+   const json=JSON.parse(await fs.readFile(pkg,'utf8'));const scripts=json.scripts||{};
+   for(const name of ['start','dev','serve','preview'])if(typeof scripts[name]==='string'){
+    add({name:(json.name||path.basename(dir))+' · '+name,cwd:dir,executable:'npm.cmd',args:['run',name],source:path.relative(base,pkg)||'package.json',reason:'检测到 package.json scripts.'+name});
+   }
+  }}catch{}
+  for(const file of ['start.cmd','start.bat','run.cmd','run.bat','启动.cmd','启动.bat']){
+   const script=path.join(dir,file);try{if((await fs.stat(script)).isFile())add({name:path.basename(dir)+' · '+file,cwd:dir,executable:'cmd.exe',args:['/d','/c',script],source:path.relative(base,script),reason:'发现现有 Windows 启动脚本'})}catch{}
+  }
+ }
+ return {suggestions:suggestions.slice(0,30),warning:'仅读取清单与检查脚本是否存在；未执行任何命令。建议需人工确认，可能包含不可信启动行为。'};
+}
 export class Registry {
  constructor(file){this.file=file;this.projects=[];this.writeQueue=Promise.resolve()}
  mutate(fn){const task=this.writeQueue.then(fn);this.writeQueue=task.catch(()=>{});return task}

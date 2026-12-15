@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {promises as fs} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {Registry,Runner,inspect,checkService,fail,sanitize} from './core.js';
+import {Registry,Runner,inspect,suggestServices,checkService,fail,sanitize} from './core.js';
 const here=path.dirname(fileURLToPath(import.meta.url));
 const web=path.resolve(here,'../web');
 const data=process.env.A_MANAGE_DATA_DIR||path.resolve(here,'../../../..','AI','data','Projects','A.Manage');
@@ -41,6 +41,16 @@ const route=async(req,res)=>{
    const root=await fs.realpath(selected);if(!(await fs.stat(root)).isDirectory())throw fail(400,'所选路径不是目录');
    return json(res,200,{cancelled:false,root});
   }catch(e){if(e.killed||e.signal==='SIGTERM')throw fail(408,'目录选择超时，请重试');throw fail(e.status||500,'无法打开目录选择窗口：'+sanitize(e.message))}finally{pickerBusy=false}
+ }
+ if(url==='/api/v1/pick-executable'&&method==='POST'){
+  if(process.platform!=='win32')throw fail(501,'文件选择目前仅支持 Windows');
+  if(pickerBusy)throw fail(409,'已有选择窗口，请先完成或取消');
+  pickerBusy=true;
+  try{
+   const script="Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.OpenFileDialog; $dialog.Title = '选择已有启动程序或脚本'; $dialog.Filter = '启动文件 (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|所有文件 (*.*)|*.*'; $dialog.CheckFileExists = $true; if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.FileName) }";
+   const {stdout}=await execFileAsync('powershell.exe',['-NoProfile','-NonInteractive','-STA','-Command',script],{windowsHide:false,timeout:120000,maxBuffer:16384});
+   return json(res,200,stdout.trim()?{cancelled:false,file:stdout.trim()}:{cancelled:true});
+  }catch(e){throw fail(500,'无法选择文件：'+sanitize(e.message))}finally{pickerBusy=false}
  }
  if(url==='/api/v1/projects'&&method==='GET')return json(res,200,{projects:projectsSnapshot()});
  if(url==='/api/v1/projects'&&method==='POST'){const project=await registry.add(await read(req));invalidate();return json(res,201,{project})}
