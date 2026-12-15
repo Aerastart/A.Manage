@@ -1,4 +1,6 @@
 import http from 'node:http';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {promises as fs} from 'node:fs';
@@ -10,6 +12,8 @@ const data=process.env.A_MANAGE_DATA_DIR||path.resolve(here,'../../../..','AI','
 if(!process.env.A_MANAGE_DATA_DIR)throw new Error('请先设置 A_MANAGE_DATA_DIR 为本项目专属数据目录');
 const registry=new Registry(path.join(data,'registry.json'));await registry.load();
 const runner=new Runner();
+const execFileAsync=promisify(execFile);
+let pickerBusy=false;
 const host=process.env.A_MANAGE_HOST||'127.0.0.1';const port=Number(process.env.A_MANAGE_PORT||4178);
 if(host!=='127.0.0.1'&&host!=='::1')throw new Error('首期仅允许回环地址监听，远程访问需要单独安全设计');
 const operations=new Map();const inFlight=new Map();
@@ -26,6 +30,18 @@ const route=async(req,res)=>{
  const u=new URL(req.url,'http://localhost');const url=u.pathname;const method=req.method;
  if(url==='/healthz'&&method==='GET')return json(res,200,{status:'ok',version:'0.1.0'});
  if(url.startsWith('/api/')){if(!originOK(req))throw fail(403,'Origin 不允许');if(method!=='GET'&&req.headers['x-am-action']!=='confirmed')throw fail(403,'操作必须由明确确认的客户端提交');
+ if(url==='/api/v1/pick-directory'&&method==='POST'){
+  if(process.platform!=='win32')throw fail(501,'目录选择目前仅支持 Windows');
+  if(pickerBusy)throw fail(409,'已有目录选择窗口，请先完成或取消');
+  pickerBusy=true;
+  try{
+   const script="Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = '选择已有项目文件夹（仅登记，不修改目录）'; $dialog.ShowNewFolderButton = $false; if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.SelectedPath) }";
+   const {stdout}=await execFileAsync('powershell.exe',['-NoProfile','-NonInteractive','-STA','-Command',script],{windowsHide:false,timeout:120000,maxBuffer:16384});
+   const selected=stdout.trim();if(!selected)return json(res,200,{cancelled:true});
+   const root=await fs.realpath(selected);if(!(await fs.stat(root)).isDirectory())throw fail(400,'所选路径不是目录');
+   return json(res,200,{cancelled:false,root});
+  }catch(e){if(e.killed||e.signal==='SIGTERM')throw fail(408,'目录选择超时，请重试');throw fail(e.status||500,'无法打开目录选择窗口：'+sanitize(e.message))}finally{pickerBusy=false}
+ }
  if(url==='/api/v1/projects'&&method==='GET')return json(res,200,{projects:projectsSnapshot()});
  if(url==='/api/v1/projects'&&method==='POST'){const project=await registry.add(await read(req));invalidate();return json(res,201,{project})}
  let m=url.match(/^\/api\/v1\/projects\/([^/]+)\/services$/);if(m&&method==='POST'){const service=await registry.addService(m[1],await read(req));invalidate();return json(res,201,{service})}

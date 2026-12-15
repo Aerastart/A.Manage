@@ -4,7 +4,7 @@
 
 ## 已提交的实际功能
 - Web 可视化项目/服务卡片，本机免口令进入，实时 SSE 事件。
-- 注册多个已存在的项目目录；保存服务可执行文件、参数、工作目录与可选端口。
+- 通过 Windows 原生文件夹选择窗口登记多个已存在的项目目录；保存服务可执行文件、参数、工作目录与可选端口。
 - 启动、停止、重启**本次 A.Manage 进程中启动**的服务；输出/错误日志保留最近 500 行。
 - 进程与端口检查；只读静态扫描 package.json、Compose、Cargo、Python、Go 等清单。
 - 版本化 API、动作确认标头、幂等键、默认回环监听和基础日志脱敏。
@@ -44,7 +44,7 @@
 - 封装目前具备版本化工程和 Node 启动入口，**尚未交付独立 EXE/安装包**；此项仍是第一阶段待完成任务。
 
 ## Windows 快速启动入口（本轮新增，待实机验收）
-- 在仓库 `project/` 目录双击 `启动 A.Manage.cmd`：检查 Node.js 22+，启动本机服务；健康接口返回 200 后调用 Windows Explorer 打开默认浏览器。
+- 在仓库 `project/` 目录双击 `启动 A.Manage.cmd`：使用已核验的 `E:\\AI\\Environment\\NodeJS22\\node.exe` 与本项目专属数据目录，启动本机服务；健康接口返回 200 后调用 Windows Explorer 打开默认浏览器。
 - 浏览器打开前不会自动扫描项目、检查端口或读取数据库；服务仍使用本机 `127.0.0.1:4178` 。
 - 也可执行 `npm run launch`。该入口依赖本机已安装的 Node.js，**不是独立 EXE 或安装包**；第 09 项仍为开发中，不能算完成。
 - 启动前会检测本机端口是否已被占用；如被占用则明确报错并退出，**不会打开可能属于其他进程的 Web 页面**。等待健康就绪超时则终止本次启动的服务。
@@ -64,7 +64,7 @@ node .\src\server.js
 Write-Output '执行报告：请记录 Node 版本、命令退出码、Web 地址、测试结果和错误。'
 ```
 
-浏览器打开 `http://127.0.0.1:4178`，无需口令进入；先添加真实项目目录，再添加可执行文件及参数。**启动操作会执行用户配置的真实命令**，请仅登记可信项目及确认过的命令。
+浏览器打开 `http://127.0.0.1:4178`，无需口令进入；点击“浏览文件夹…”选择真实项目目录，再添加可执行文件及参数。**启动操作会执行用户配置的真实命令**，请仅登记可信项目及确认过的命令。
 
 ## 规划接口
 `GET /healthz`、`POST /api/v1/session`、`GET/POST /api/v1/projects`、`POST /api/v1/projects/:id/services`、`POST /api/v1/projects/:id/scan`、`GET /api/v1/services/:id/check`、`GET /api/v1/services/:id/logs`、`POST /api/v1/services/:id/operations`、`GET /api/v1/events`。API 仅限回环访问；变更操作必须提供 `x-am-action: confirmed`，操作 API 另需 `Idempotency-Key`。
