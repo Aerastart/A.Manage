@@ -45,7 +45,7 @@ export async function suggestServices(root,{maxEntries=1800,maxDepth=6}={}){
     const json=JSON.parse(await fs.readFile(pkg,'utf8'));const scripts=json.scripts||{};
     for(const key of ['start','dev','serve','preview','dev:tauri','tauri','desktop','start:desktop']){
      if(typeof scripts[key]!=='string')continue;
-     add({name:(json.name||path.basename(dir))+' · '+key,cwd:dir,executable:process.platform==='win32'?'npm.cmd':'npm',args:['run',key],source:relative('package.json'),reason:'Node scripts.'+key,port:null});
+     add({name:(json.name||path.basename(dir))+' · '+key,cwd:dir,executable:process.platform==='win32'?'cmd.exe':'npm',args:process.platform==='win32'?['/d','/c','npm.cmd','run',key]:['run',key],source:relative('package.json'),reason:'Node scripts.'+key,port:null});
     }
    }
   }catch{}
@@ -53,7 +53,7 @@ export async function suggestServices(root,{maxEntries=1800,maxDepth=6}={}){
    if(!entry.isFile()||entry.isSymbolicLink())continue;
    const file=entry.name,ext=path.extname(file).toLowerCase();
    if(SECRET.test(file))continue;
-   if((ext==='.bat'||ext==='.cmd')&&!/^(install|setup|uninstall|clean|build|test|update|sync|deploy|remove|delete)[._-]/i.test(file)){
+   if((ext==='.bat'||ext==='.cmd')&&!/^(install|setup|uninstall|clean|build|test|update|sync|deploy|remove|delete)([._-]|$)/i.test(file)){
     add({name:path.basename(dir)+' · '+file,cwd:dir,executable:'cmd.exe',args:['/d','/c',path.join(dir,file)],source:relative(file),reason:'发现 Windows 批处理入口（需确认用途）',port:null});
    }
    if(ext==='.exe'&&/(start|launch|server|desktop|app|run)/i.test(file)&&!/(uninstall|setup|update)/i.test(file)){
