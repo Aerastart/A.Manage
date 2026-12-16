@@ -21,7 +21,7 @@ export async function inspect(root,{limit=1200,depth=4}={}) {
 // Bounded read-only discovery; never execute a discovered script during scanning.
 export async function suggestServices(root,{maxEntries=1800,maxDepth=6}={}){
  const base=await rootPath(root),suggestions=[],seen=new Set(),dirs=[];
- const add=s=>{const key=[s.cwd,s.executable,...s.args].join('|').toLowerCase();if(!seen.has(key)&&suggestions.length<80){seen.add(key);suggestions.push({...s,id:crypto.randomUUID(),port:s.port||null,classification:'unverified-candidate',risk:'需人工核对用途与副作用，可能不是常驻服务'})}};
+ const add=s=>{const key=serviceCommandKey(s);if(!seen.has(key)&&suggestions.length<80){seen.add(key);suggestions.push({...s,id:crypto.randomUUID(),port:s.port||null,classification:'unverified-candidate',risk:'需人工核对用途与副作用，可能不是常驻服务'})}};
  let scanned=0,truncated=false;
  async function walk(dir,depth){
   if(depth>maxDepth||scanned>=maxEntries){truncated=true;return}
