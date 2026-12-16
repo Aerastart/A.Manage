@@ -95,8 +95,8 @@ export class Registry {
   if(typeof name!=='string'||!name.trim()||name.length>100)throw fail(400,'项目名称无效');
   return this.mutate(async()=>{const p=this.projects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');const before=p.name;p.name=name.trim();try{await this.save()}catch(e){p.name=before;throw e}return p});
  }
- async removeProject(projectId){
-  return this.mutate(async()=>{const index=this.projects.findIndex(x=>x.id===projectId);if(index<0)throw fail(404,'项目不存在');const p=this.projects[index];if(p.services.length)throw fail(409,'请先取消登记项目内的全部服务');this.projects.splice(index,1);try{await this.save()}catch(e){this.projects.splice(index,0,p);throw e}return {removed:true,id:projectId}});
+ async removeProject(projectId,check=()=>{}){
+  return this.mutate(async()=>{const index=this.projects.findIndex(x=>x.id===projectId);if(index<0)throw fail(404,'项目不存在');const p=this.projects[index];check(p);this.projects.splice(index,1);try{await this.save()}catch(e){this.projects.splice(index,0,p);throw e}return {removed:true,id:projectId}});
  }
  async updateService(serviceId,input){
   return this.mutate(async()=>{
