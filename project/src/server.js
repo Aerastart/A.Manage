@@ -37,7 +37,7 @@ const batchJobs=new Map();const operations=new Map();const inFlight=new Map();co
 const dataIdentity=crypto.createHash('sha256').update(process.platform==='win32'?data.toLowerCase():data).digest('hex');
 async function locked(id,fn){if(serviceLocks.has(id))throw fail(409,'服务正在操作');if(serviceLocks.size>=4)throw fail(409,'全局操作并发已达上限，请稍后重试');serviceLocks.add(id);try{return await fn()}finally{serviceLocks.delete(id)}}
 // Static assets are immutable during one server run: avoid filesystem reads on each page navigation.
-const staticAssets=new Map();for(const name of ['index.html','app.js','style.css']){try{staticAssets.set(name,await fs.readFile(path.join(web,name)))}catch(e){throw new Error('启动阶段：加载 Web 资源 '+name+' 失败：'+e.message,{cause:e})}}
+for(const name of ['index.html','app.js','style.css']){try{await fs.readFile(path.join(web,name))}catch(e){throw new Error('启动阶段：加载 Web 资源 '+name+' 失败：'+e.message,{cause:e})}}
 // The registry is loaded once; snapshots are materialized only after a change, not per request.
 let snapshot=null;const invalidate=()=>{snapshot=null};const projectsSnapshot=()=>snapshot??=registry.projects.map(p=>({...p,services:p.services.map(s=>({...s,runtime:runner.state(s)}))}));
 runner.subscribers.add(e=>{if(e.type==='state'||e.type==='port')invalidate()});
@@ -92,7 +92,7 @@ const route=async(req,res)=>{
  throw fail(404,'接口不存在')}
  if(method!=='GET')throw fail(405,'不支持的方法');
  const file=url==='/'?'index.html':url.slice(1);if(!['index.html','app.js','style.css'].includes(file))throw fail(404,'资源不存在');
- const content=staticAssets.get(file);res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(content);
+ const content=await fs.readFile(path.join(web,file));res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(content);
 };
 if(!Number.isInteger(port)||port<1||port>65535)throw Error('无效监听端口');
 const server=http.createServer((req,res)=>{route(req,res).catch(e=>{if(!res.headersSent)json(res,e.status||500,{error:sanitize(e.message||'内部错误')});else res.end()})});
