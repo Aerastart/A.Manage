@@ -41,7 +41,7 @@ if(ready&&!closed){
  console.log('A.Manage 已就绪：'+url);
  if(process.platform==='win32'){
   const browser=spawn('explorer.exe',[url+'#access='+accessKey],{stdio:'ignore',windowsHide:true});
-  browser.once('error',e=>console.warn('浏览器未自动打开，请手动访问 '+url+' ('+e.message+')'));
+  browser.once('error',e=>console.warn('浏览器未自动打开，请从启动器再次打开，不要使用无凭证的普通地址。('+e.message+')'));
   browser.unref();
  }else console.log('请在浏览器打开：'+url+'#access='+accessKey);
 }else if(!closed){
