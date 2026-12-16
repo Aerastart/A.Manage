@@ -2,10 +2,10 @@
 chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
-set "NODE_EXE=E:\AI\Environment\NodeJS22\node.exe"
-set "A_MANAGE_DATA_DIR=E:\AI\data\Projects\A.Manage"
+if not defined NODE_EXE set "NODE_EXE=E:\AI\Environment\NodeJS22\node.exe"
+if not defined A_MANAGE_DATA_DIR set "A_MANAGE_DATA_DIR=E:\AI\data\Projects\A.Manage"
 set "A_MANAGE_HOST=127.0.0.1"
-set "A_MANAGE_PORT=4178"
+if not defined A_MANAGE_PORT set "A_MANAGE_PORT=4178"
 if not exist "%NODE_EXE%" (
  echo [A.Manage] Node.js 不存在: %NODE_EXE%
  pause
