@@ -115,11 +115,31 @@ export class Runner {
  logs(s){return this.live.get(s.id)?.lines||this.history.get(s.id)?.lines||[]}
  async start(s,{internalRestart=false}={}){if((this.restarting.has(s.id)&&!internalRestart)||this.pending.has(s.id)||this.stopping.has(s.id)||this.live.has(s.id))throw fail(409,'服务已启动或正在操作');this.pending.add(s.id);try{if(s.port&&await portBusy(s.port))throw fail(409,'端口已被占用，禁止误杀外部服务');
  const child=spawn(s.executable,s.args,{cwd:s.cwd,env:childEnvironment(),windowsHide:true,shell:false,stdio:['ignore','pipe','pipe'],detached:false});const item={child,state:'starting',startedAt:new Date().toISOString(),lines:[],exitCode:null,detectedPort:null,lastError:null};this.live.set(s.id,item);
- const push=(kind,chunk)=>{for(const line of String(chunk).split(/\r?\n/)){if(!line)continue;const value=sanitize(line).slice(0,4000);const match=value.match(/(?:https?:\/\/(?:localhost|127\.0\.0\.1):|(?:listening|port|端口)\s*(?:on|at|:|=|为)?\s*)(\d{2,5})/i);if(match&&Number(match[1])<=65535){item.detectedPort=Number(match[1]);this.emit({type:'port',serviceId:s.id,port:item.detectedPort})}item.lines.push({kind,line:value,at:new Date().toISOString()});if(item.lines.length>500)item.lines.shift();this.emit({type:'log',serviceId:s.id,kind,line:value})}};
+ // Buffer stdout/stderr separately: credentials may be split across stream chunks.
+ const buffers={stdout:'',stderr:'',error:''};
+ const record=(kind,text)=>{
+  if(!text)return;
+  const value=sanitize(text).slice(0,4000);
+  const match=value.match(/(?:https?:\/\/(?:localhost|127\.0\.0\.1):|(?:listening|port|端口)\s*(?:on|at|:|=|为)?\s*)(\d{2,5})/i);
+  if(match&&Number(match[1])<=65535){item.detectedPort=Number(match[1]);this.emit({type:'port',serviceId:s.id,port:item.detectedPort})}
+  item.lines.push({kind,line:value,at:new Date().toISOString()});if(item.lines.length>500)item.lines.shift();
+  this.emit({type:'log',serviceId:s.id,kind,line:value});
+ };
+ const push=(kind,chunk)=>{
+  buffers[kind]+=String(chunk);
+  let index;
+  while((index=buffers[kind].indexOf('\n'))>=0){
+   const line=buffers[kind].slice(0,index).replace(/\r$/,'');
+   buffers[kind]=buffers[kind].slice(index+1);record(kind,line);
+  }
+  // Bound memory; do not publish an incomplete line (which may contain half a secret).
+  if(buffers[kind].length>65536){record(kind,'[超长日志行已截断]');buffers[kind]=''}
+ };
+ const flush=()=>{for(const kind of Object.keys(buffers)){if(buffers[kind])record(kind,buffers[kind]);buffers[kind]=''}};
  child.stdout.on('data',b=>push('stdout',b));child.stderr.on('data',b=>push('stderr',b));
  child.on('spawn',()=>{if(item.state==='starting')item.state='running';this.emit({type:'state',serviceId:s.id,state:item.state,pid:child.pid})});
- child.on('error',e=>{push('error',e.message);item.state='failed';item.lastError=sanitize(e.message);this.emit({type:'state',serviceId:s.id,state:'failed',error:item.lastError})});
- child.on('close',(code,signal)=>{item.exitCode=code;item.state=code===0||item.state==='stopping'?'stopped':'failed';this.history.set(s.id,{state:item.state,exitCode:code,lines:item.lines,detectedPort:item.detectedPort,lastError:item.lastError||((code!==0&&item.state!=='stopped')?'进程退出，退出码 '+String(code??signal):null),stoppedAt:new Date().toISOString()});if(this.live.get(s.id)===item)this.live.delete(s.id);this.stopping.delete(s.id);this.emit({type:'state',serviceId:s.id,state:item.state,exitCode:code,signal})});
+ child.on('error',e=>{push('error',e.message+'\n');item.state='failed';item.lastError=sanitize(e.message);this.emit({type:'state',serviceId:s.id,state:'failed',error:item.lastError})});
+ child.on('close',(code,signal)=>{flush();item.exitCode=code;item.state=code===0||item.state==='stopping'?'stopped':'failed';this.history.set(s.id,{state:item.state,exitCode:code,lines:item.lines,detectedPort:item.detectedPort,lastError:item.lastError||((code!==0&&item.state!=='stopped')?'进程退出，退出码 '+String(code??signal):null),stoppedAt:new Date().toISOString()});if(this.live.get(s.id)===item)this.live.delete(s.id);this.stopping.delete(s.id);this.emit({type:'state',serviceId:s.id,state:item.state,exitCode:code,signal})});
  return {state:'starting',pid:child.pid||null}}finally{this.pending.delete(s.id)}}
  async stop(s,{force=false,internalRestart=false}={}){
   if(this.pending.has(s.id)||this.stopping.has(s.id)||(this.restarting.has(s.id)&&!internalRestart))throw fail(409,'服务正在操作');

@@ -149,3 +149,15 @@ test('Windows 安全停止不可用时重启必须失败并释放事务锁',asyn
  r.live.delete(s.id);
  assert.equal(r.restarting.size,0);
 });
+
+test('跨 stdout 分块的敏感日志不应在未拼接完整行时泄露',async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-log-'));
+ const runner=new Runner();const s={id:'chunked-secret',cwd:d,executable:process.execPath,args:['-e',"process.stdout.write('token=');setTimeout(()=>{process.stdout.write('syntheticsecret\\n');process.exit(0)},50)"],port:null};
+ try{
+  await runner.start(s);
+  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('process close timeout')),4000);const cb=e=>{if(e.type==='state'&&e.serviceId===s.id&&e.state==='stopped'){clearTimeout(timer);runner.subscribers.delete(cb);resolve()}};runner.subscribers.add(cb)});
+  const lines=runner.logs(s).map(x=>x.line);
+  assert.ok(lines.some(x=>x.includes('token=[REDACTED]')));
+  assert.ok(lines.every(x=>!x.includes('syntheticsecret')));
+ }finally{const item=runner.live.get(s.id);if(item)item.child.kill();await rm(d,{recursive:true,force:true})}
+});
