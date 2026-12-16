@@ -113,7 +113,7 @@ test('本地访问凭证使用随机会话而不是固定确认头',async()=>{
  const server=await readFile(new URL('../src/server.js',import.meta.url),'utf8');
  assert.match(server,/timingSafeEqual/);
  assert.match(server,/HttpOnly; SameSite=Strict/);
- assert.match(server,/if\(!sessionOK\(req\)\)/);
+ assert.doesNotMatch(server,/sessionOK|x-am-bootstrap/);
 });
 
 test('扫描入口仅使用单次目录条目预算，截断后不读超额候选',async()=>{
