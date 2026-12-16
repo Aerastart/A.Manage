@@ -2,7 +2,7 @@ const $=s=>document.querySelector(s);const el=(tag,text='',className='')=>{const
 const output=$('#output');let projectsCache=[];let renderedSnapshot=null;let refreshPending=null;let refreshSeq=0;let lastRefresh=0;const cardKeys=new Map();const checks=new Map();const drafts=new Map();const notices=new Map();const suggestionCache=new Map();const projectJobs=new Set();const serviceJobs=new Set();const detecting=new Set();const detectionErrors=new Map();let logQueue=[];let logTimer=null;
 let eventStream=null;
 const log=x=>{logQueue.push(typeof x==='string'?x:JSON.stringify(x,null,2));if(logQueue.length>200)logQueue.shift();if(logTimer===null)logTimer=setTimeout(()=>{logTimer=null;output.textContent=(logQueue.reverse().join('\n\n')+'\n\n'+output.textContent).slice(0,16000);logQueue=[]},100)};
-async function api(url,method='GET',body){const headers={};if(method!=='GET')headers['x-am-action']='confirmed';if(body)headers['content-type']='application/json';if(url.endsWith('/operations'))headers['idempotency-key']=crypto.randomUUID();const res=await fetch(url,{method,headers,body:body?JSON.stringify(body):undefined});const data=await res.json();if(!res.ok)throw Error(data.error||'请求失败');return data}
+async function api(url,method='GET',body){const headers={};if(method!=='GET')headers['x-am-action']='confirmed';if(body)headers['content-type']='application/json';if(url.endsWith('/operations')||url==='/api/v1/batch')headers['idempotency-key']=crypto.randomUUID();const res=await fetch(url,{method,headers,body:body?JSON.stringify(body):undefined});const data=await res.json();if(!res.ok)throw Error(data.error||'请求失败');return data}
 const action=async fn=>{try{await fn()}catch(e){log('错误：'+e.message);}};
 async function connect(){
  $('#connection').textContent='正在连接本机服务…';
@@ -10,7 +10,7 @@ async function connect(){
  eventStream=new EventSource('/api/v1/events');
  eventStream.onmessage=e=>{const event=JSON.parse(e.data);log(event);if(event.type!=='log'){if(event.serviceId){checks.delete(event.serviceId);renderedSnapshot=null}scheduleRefresh()}};
  eventStream.onerror=()=>{$('#connection').textContent='实时连接已断开，恢复中…'};
- eventStream.onopen=()=>{$('#connection').textContent='本机服务已连接';action(refresh)};
+ eventStream.onopen=()=>{$('#connection').textContent='本机服务已连接';checks.clear();renderedSnapshot=null;action(refresh)};
  await refresh();
 }
 const themeMedia=matchMedia('(prefers-color-scheme: dark)');
@@ -22,7 +22,7 @@ themeControl.addEventListener('change',()=>{themePreference=themeControl.value;t
 themeMedia.addEventListener('change',applyTheme);applyTheme();
 
 function scheduleRefresh(){if(refreshPending)return;refreshPending=setTimeout(()=>{refreshPending=null;action(refresh)},Math.max(250,1000-(Date.now()-lastRefresh)))}
-async function refresh(){const seq=++refreshSeq;const {projects}=await api('/api/v1/projects');if(seq!==refreshSeq)return;for(const [id] of suggestionCache){const before=projectsCache.find(p=>p.id===id),after=projects.find(p=>p.id===id);const config=p=>p?.services.map(({runtime,...s})=>s);if(JSON.stringify(config(before))!==JSON.stringify(config(after)))suggestionCache.delete(id)}const workspaceChanged=JSON.stringify(projectsCache.map(p=>[p.id,p.name,p.category,p.services.map(s=>[s.id,s.name,s.runtime.state])]))!==JSON.stringify(projects.map(p=>[p.id,p.name,p.category,p.services.map(s=>[s.id,s.name,s.runtime.state])]));projectsCache=projects;const validIds=new Set(projects.flatMap(p=>p.services.map(s=>s.id)));for(const id of selectedServices)if(!validIds.has(id))selectedServices.delete(id);if(workspaceChanged||!$('#categoryTree').hasChildNodes()){workspaceConfig=await api('/api/v1/workspace');if(seq!==refreshSeq)return;renderWorkspace()}lastRefresh=Date.now();if(renderedSnapshot!==JSON.stringify(projects)||!$('#projects').hasChildNodes())render()}
+async function refresh(){const seq=++refreshSeq;const [{projects},nextWorkspace]=await Promise.all([api('/api/v1/projects'),api('/api/v1/workspace')]);if(seq!==refreshSeq)return;for(const [id] of suggestionCache){const before=projectsCache.find(p=>p.id===id),after=projects.find(p=>p.id===id);const config=p=>p?.services.map(({runtime,...s})=>s);if(JSON.stringify(config(before))!==JSON.stringify(config(after)))suggestionCache.delete(id)}const workspaceChanged=JSON.stringify(projectsCache.map(p=>[p.id,p.name,p.category,p.services.map(s=>[s.id,s.name,s.runtime.state])]))!==JSON.stringify(projects.map(p=>[p.id,p.name,p.category,p.services.map(s=>[s.id,s.name,s.runtime.state])]));projectsCache=projects;const validIds=new Set(projects.flatMap(p=>p.services.map(s=>s.id)));for(const id of selectedServices)if(!validIds.has(id))selectedServices.delete(id);const configChanged=JSON.stringify(workspaceConfig)!==JSON.stringify(nextWorkspace);workspaceConfig=nextWorkspace;if(categoryFilter&& !workspaceConfig.categories.includes(categoryFilter))categoryFilter=null;if(workspaceChanged||configChanged||!$('#categoryTree').hasChildNodes())renderWorkspace()lastRefresh=Date.now();if(renderedSnapshot!==JSON.stringify(projects)||!$('#projects').hasChildNodes())render()}
 
 // One lifecycle request and result path for project and service controls.
 const operationLabels={start:'启动',stop:'停止',restart:'重启'};
