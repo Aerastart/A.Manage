@@ -13,6 +13,13 @@ async function connect(){
  eventStream.onopen=()=>{$('#connection').textContent='本机服务已连接';action(refresh)};
  await refresh();
 }
+const themeMedia=matchMedia('(prefers-color-scheme: dark)');
+const themeControl=$('#theme');
+let themePreference='system';
+try{const saved=localStorage.getItem('am.theme');if(['system','light','dark'].includes(saved))themePreference=saved}catch{}
+function applyTheme(){const dark=themePreference==='dark'||(themePreference==='system'&&themeMedia.matches);document.documentElement.dataset.theme=dark?'dark':'light';themeControl.value=themePreference;document.querySelector('meta[name="theme-color"]').content=dark?'#0c0c0d':'#f5f5f7'}
+themeControl.addEventListener('change',()=>{themePreference=themeControl.value;try{localStorage.setItem('am.theme',themePreference)}catch{}applyTheme()});
+themeMedia.addEventListener('change',applyTheme);applyTheme();
 action(connect);
 function scheduleRefresh(){if(refreshPending)return;refreshPending=setTimeout(()=>{refreshPending=null;action(refresh)},Math.max(250,1000-(Date.now()-lastRefresh)))}
 async function refresh(){const seq=++refreshSeq;const {projects}=await api('/api/v1/projects');if(seq!==refreshSeq)return;projectsCache=projects;lastRefresh=Date.now();render()}
