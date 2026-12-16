@@ -109,11 +109,11 @@ export function childEnvironment(source=process.env){
  return env;
 }
 export class Runner {
- constructor(){this.live=new Map();this.history=new Map();this.subscribers=new Set();this.pending=new Set();this.stopping=new Set()}
+ constructor(){this.live=new Map();this.history=new Map();this.subscribers=new Set();this.pending=new Set();this.stopping=new Set();this.restarting=new Set()}
  emit(event){const safe={...event,at:new Date().toISOString()};if(safe.line)safe.line=sanitize(safe.line);for(const cb of this.subscribers)cb(safe)}
  state(s){const p=this.live.get(s.id);return p?{state:p.state,pid:p.child.pid,startedAt:p.startedAt,exitCode:p.exitCode,detectedPort:p.detectedPort,lastError:p.lastError}:this.history.get(s.id)||{state:'unknown',reason:'当前管理器实例没有该服务的进程句柄'}}
  logs(s){return this.live.get(s.id)?.lines||this.history.get(s.id)?.lines||[]}
- async start(s){if(this.pending.has(s.id)||this.stopping.has(s.id)||this.live.has(s.id))throw fail(409,'服务已启动或正在操作');this.pending.add(s.id);try{if(s.port&&await portBusy(s.port))throw fail(409,'端口已被占用，禁止误杀外部服务');
+ async start(s,{internalRestart=false}={}){if((this.restarting.has(s.id)&&!internalRestart)||this.pending.has(s.id)||this.stopping.has(s.id)||this.live.has(s.id))throw fail(409,'服务已启动或正在操作');this.pending.add(s.id);try{if(s.port&&await portBusy(s.port))throw fail(409,'端口已被占用，禁止误杀外部服务');
  const child=spawn(s.executable,s.args,{cwd:s.cwd,env:childEnvironment(),windowsHide:true,shell:false,stdio:['ignore','pipe','pipe'],detached:false});const item={child,state:'starting',startedAt:new Date().toISOString(),lines:[],exitCode:null,detectedPort:null,lastError:null};this.live.set(s.id,item);
  const push=(kind,chunk)=>{for(const line of String(chunk).split(/\r?\n/)){if(!line)continue;const value=sanitize(line).slice(0,4000);const match=value.match(/(?:https?:\/\/(?:localhost|127\.0\.0\.1):|(?:listening|port|端口)\s*(?:on|at|:|=|为)?\s*)(\d{2,5})/i);if(match&&Number(match[1])<=65535){item.detectedPort=Number(match[1]);this.emit({type:'port',serviceId:s.id,port:item.detectedPort})}item.lines.push({kind,line:value,at:new Date().toISOString()});if(item.lines.length>500)item.lines.shift();this.emit({type:'log',serviceId:s.id,kind,line:value})}};
  child.stdout.on('data',b=>push('stdout',b));child.stderr.on('data',b=>push('stderr',b));
@@ -121,8 +121,8 @@ export class Runner {
  child.on('error',e=>{push('error',e.message);item.state='failed';item.lastError=sanitize(e.message);this.emit({type:'state',serviceId:s.id,state:'failed',error:item.lastError})});
  child.on('close',(code,signal)=>{item.exitCode=code;item.state=code===0||item.state==='stopping'?'stopped':'failed';this.history.set(s.id,{state:item.state,exitCode:code,lines:item.lines,detectedPort:item.detectedPort,lastError:item.lastError||((code!==0&&item.state!=='stopped')?'进程退出，退出码 '+String(code??signal):null),stoppedAt:new Date().toISOString()});if(this.live.get(s.id)===item)this.live.delete(s.id);this.stopping.delete(s.id);this.emit({type:'state',serviceId:s.id,state:item.state,exitCode:code,signal})});
  return {state:'starting',pid:child.pid||null}}finally{this.pending.delete(s.id)}}
- async stop(s,{force=false}={}){
-  if(this.pending.has(s.id)||this.stopping.has(s.id))throw fail(409,'服务正在操作');
+ async stop(s,{force=false,internalRestart=false}={}){
+  if(this.pending.has(s.id)||this.stopping.has(s.id)||(this.restarting.has(s.id)&&!internalRestart))throw fail(409,'服务正在操作');
   const item=this.live.get(s.id);if(!item)throw fail(409,'只能停止由当前 A.Manage 实例启动的服务');
   if(item.state==='stopping')throw fail(409,'正在停止');
   if(process.platform==='win32'&&!force){
@@ -139,17 +139,22 @@ export class Runner {
   }catch(e){if(this.live.get(s.id)===item)item.state='running';this.stopping.delete(s.id);throw e}
  }
  async restart(s){
-  if(this.pending.has(s.id)||this.stopping.has(s.id))throw fail(409,'服务正在操作');
-  const item=this.live.get(s.id);
-  if(item){
-   await this.stop(s);
+  if(this.restarting.has(s.id)||this.pending.has(s.id)||this.stopping.has(s.id))throw fail(409,'服务正在操作');
+  // Reserve the service across the entire stop -> close -> start transaction.
+  this.restarting.add(s.id);
+  try{
+   const item=this.live.get(s.id);
+   if(!item)throw fail(409,'没有当前管理器持有的进程，拒绝将未知状态当作可重启');
+   await this.stop(s,{internalRestart:true});
    if(this.live.get(s.id)===item)await new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>{item.child.removeListener('close',done);reject(fail(409,'停止超时，拒绝重复启动'))},10000);
-    const done=()=>{clearTimeout(timer);resolve()};
+    let finished=false;
+    const done=()=>{if(finished)return;finished=true;clearTimeout(timer);resolve()};
+    const timer=setTimeout(()=>{if(finished)return;finished=true;item.child.removeListener('close',done);reject(fail(409,'停止超时，拒绝重复启动'))},10000);
     item.child.once('close',done);
+    if(this.live.get(s.id)!==item)done();
    });
-  }
-  return this.start(s);
+   return await this.start(s,{internalRestart:true});
+  }finally{this.restarting.delete(s.id)}
  }
 }
 export function portBusy(port){return new Promise(resolve=>{const s=net.connect({host:'127.0.0.1',port,timeout:800});s.once('connect',()=>{s.destroy();resolve(true)});s.once('error',()=>resolve(false));s.once('timeout',()=>{s.destroy();resolve(false)})})}

@@ -127,3 +127,25 @@ test('扫描入口仅使用单次目录条目预算，截断后不读超额候�
   assert.ok(r.suggestions.every(x=>x.classification==='unverified-candidate'));
  }finally{await rm(d,{recursive:true,force:true})}
 });
+
+test('未知状态拒绝重启，且不允许凭空启动未持有进程',async()=>{
+ const r=new Runner();const s={id:'unknown-restart'};
+ await assert.rejects(r.restart(s),{status:409});
+ assert.equal(r.restarting.size,0);
+});
+test('重启占用锁会阻止并发启动、停止及重复重启',async()=>{
+ const r=new Runner();const s={id:'locked',cwd:process.cwd(),executable:process.execPath,args:[]};
+ r.restarting.add(s.id);
+ await assert.rejects(r.start(s),{status:409});
+ await assert.rejects(r.stop(s),{status:409});
+ await assert.rejects(r.restart(s),{status:409});
+ r.restarting.delete(s.id);
+});
+test('Windows 安全停止不可用时重启必须失败并释放事务锁',async()=>{
+ const r=new Runner();const s={id:'fake-win'};
+ const child={pid:123456,once(){},removeListener(){}};
+ r.live.set(s.id,{child,state:'running'});
+ if(process.platform==='win32')await assert.rejects(r.restart(s),{status:409});
+ r.live.delete(s.id);
+ assert.equal(r.restarting.size,0);
+});
