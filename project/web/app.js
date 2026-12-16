@@ -3,7 +3,13 @@ const output=$('#output');let projectsCache=[];let refreshPending=null;let refre
 const log=x=>{output.textContent=(typeof x==='string'?x:JSON.stringify(x,null,2))+'\n\n'+output.textContent.slice(0,14000)};
 async function api(url,method='GET',body){const headers={};if(method!=='GET')headers['x-am-action']='confirmed';if(body)headers['content-type']='application/json';if(url.endsWith('/operations'))headers['idempotency-key']=crypto.randomUUID();const res=await fetch(url,{method,headers,body:body?JSON.stringify(body):undefined});const data=await res.json();if(!res.ok)throw Error(data.error||'请求失败');return data}
 const action=async fn=>{try{await fn()}catch(e){log('错误：'+e.message)}};
-async function connect(){await refresh();const ev=new EventSource('/api/v1/events');ev.onmessage=e=>{const event=JSON.parse(e.data);log(event);if(event.type!=='log')scheduleRefresh()};ev.onerror=()=>{$('#connection').textContent='连接已断开，恢复中…'};ev.onopen=()=>{$('#connection').textContent='实时连接正常';action(refresh)}}
+async function connect(){
+ const fragment=new URLSearchParams(location.hash.replace(/^#/,''));const key=fragment.get('access');
+ if(key){history.replaceState(null,'',location.pathname+location.search);
+  const response=await fetch('/api/v1/session',{method:'POST',headers:{'x-am-bootstrap':key}});
+  if(!response.ok)throw Error('本机访问授权失败，请重新使用启动器打开');
+ }
+ await refresh();const ev=new EventSource('/api/v1/events');ev.onmessage=e=>{const event=JSON.parse(e.data);log(event);if(event.type!=='log')scheduleRefresh()};ev.onerror=()=>{$('#connection').textContent='连接已断开，恢复中…'};ev.onopen=()=>{$('#connection').textContent='实时连接正常';action(refresh)}}
 action(connect);
 function scheduleRefresh(){if(refreshPending)return;refreshPending=setTimeout(()=>{refreshPending=null;action(refresh)},Math.max(250,1000-(Date.now()-lastRefresh)))}
 async function refresh(){const seq=++refreshSeq;const {projects}=await api('/api/v1/projects');if(seq!==refreshSeq)return;projectsCache=projects;lastRefresh=Date.now();render()}

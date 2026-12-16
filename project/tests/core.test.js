@@ -107,3 +107,11 @@ test('服务编辑写盘失败恢复原配置',async()=>{
  assert.deepEqual(s.args,['a']);assert.notEqual(s.name,'changed');
  }finally{await rm(d,{recursive:true,force:true})}
 });
+
+test('本地访问凭证使用随机会话而不是固定确认头',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const server=await readFile(new URL('../src/server.js',import.meta.url),'utf8');
+ assert.match(server,/timingSafeEqual/);
+ assert.match(server,/HttpOnly; SameSite=Strict/);
+ assert.match(server,/if\(!sessionOK\(req\)\)/);
+});

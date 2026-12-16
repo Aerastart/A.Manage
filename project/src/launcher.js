@@ -23,7 +23,8 @@ if(await occupied()){
  process.exit(1);
 }
 const launchProof=crypto.randomBytes(32).toString('hex');
-const child=spawn(process.execPath,[path.join(root,'server.js')],{cwd:path.dirname(root),stdio:'inherit',windowsHide:false,env:{...process.env,A_MANAGE_HOST:host,A_MANAGE_LAUNCH_PROOF:launchProof}});
+const accessKey=crypto.randomBytes(32).toString('hex');
+const child=spawn(process.execPath,[path.join(root,'server.js')],{cwd:path.dirname(root),stdio:'inherit',windowsHide:false,env:{...process.env,A_MANAGE_HOST:host,A_MANAGE_LAUNCH_PROOF:launchProof,A_MANAGE_ACCESS_KEY:accessKey}});
 let closed=false;
 child.once('error',e=>{closed=true;console.error('A.Manage 启动失败:',e.message);process.exitCode=1});
 child.once('exit',code=>{closed=true;process.exitCode=code??1});
@@ -39,10 +40,10 @@ for(let attempt=0;attempt<30&&!closed;attempt++){
 if(ready&&!closed){
  console.log('A.Manage 已就绪：'+url);
  if(process.platform==='win32'){
-  const browser=spawn('explorer.exe',[url],{stdio:'ignore',windowsHide:true});
+  const browser=spawn('explorer.exe',[url+'#access='+accessKey],{stdio:'ignore',windowsHide:true});
   browser.once('error',e=>console.warn('浏览器未自动打开，请手动访问 '+url+' ('+e.message+')'));
   browser.unref();
- }else console.log('请在浏览器打开：'+url);
+ }else console.log('请在浏览器打开：'+url+'#access='+accessKey);
 }else if(!closed){
  console.error('等待 Web 就绪超时，已终止本次启动，避免后台遗留进程。');
  child.kill();

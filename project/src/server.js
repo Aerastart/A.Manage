@@ -17,6 +17,20 @@ let pickerBusy=false;
 const host=process.env.A_MANAGE_HOST||'127.0.0.1';const port=Number(process.env.A_MANAGE_PORT||4178);
 if(host!=='127.0.0.1'&&host!=='::1')throw new Error('首期仅允许回环地址监听，远程访问需要单独安全设计');
 const operations=new Map();const inFlight=new Map();
+// Per-launch capability and HttpOnly browser session; a fixed confirmation header is not authentication.
+const accessKey=process.env.A_MANAGE_ACCESS_KEY||crypto.randomBytes(32).toString('hex');
+if(!/^[0-9a-f]{64}$/.test(accessKey))throw Error('A_MANAGE_ACCESS_KEY 必须是 32 字节随机十六进制');
+const sessions=new Map();
+const equalSecret=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===b.length&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));
+const sessionOK=req=>{
+ const cookie=String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('am_session='));
+ const token=cookie?.slice('am_session='.length);
+ if(!token)return false;
+ const expiry=sessions.get(token);
+ if(!expiry)return false;
+ if(expiry<Date.now()){sessions.delete(token);return false}
+ return true;
+};
 // Static assets are immutable during one server run: avoid filesystem reads on each page navigation.
 const staticAssets=new Map();for(const name of ['index.html','app.js','style.css'])staticAssets.set(name,await fs.readFile(path.join(web,name)));
 // The registry is loaded once; snapshots are materialized only after a change, not per request.
@@ -33,7 +47,18 @@ const route=async(req,res)=>{
   if(proof&&req.headers['x-a-manage-launch-check']===proof)res.setHeader('x-a-manage-launch-proof',proof);
   return json(res,200,{status:'ok',version:'0.1.0'});
  }
- if(url.startsWith('/api/')){if(!originOK(req))throw fail(403,'Origin 不允许');if(method!=='GET'&&req.headers['x-am-action']!=='confirmed')throw fail(403,'操作必须由明确确认的客户端提交');
+ if(url.startsWith('/api/')){
+ if(!originOK(req))throw fail(403,'Origin 不允许');
+ if(url==='/api/v1/session'&&method==='POST'){
+  if(!equalSecret(req.headers['x-am-bootstrap'],accessKey))throw fail(403,'未授权的本机客户端');
+  const token=crypto.randomBytes(32).toString('hex');
+  sessions.set(token,Date.now()+8*60*60*1000);
+  if(sessions.size>64){for(const [key,expires] of sessions){if(expires<Date.now()||sessions.size>64)sessions.delete(key)}}
+  res.setHeader('set-cookie','am_session='+token+'; HttpOnly; SameSite=Strict; Path=/api; Max-Age=28800');
+  return json(res,200,{authorized:true});
+ }
+ if(!sessionOK(req))throw fail(401,'未授权：请从 A.Manage 启动器打开页面');
+ if(method!=='GET'&&(req.headers.origin===undefined||req.headers['x-am-action']!=='confirmed'))throw fail(403,'操作需要同源浏览器明确确认');
  if(url==='/api/v1/pick-directory'&&method==='POST'){
   if(process.platform!=='win32')throw fail(501,'目录选择目前仅支持 Windows');
   if(pickerBusy)throw fail(409,'已有目录选择窗口，请先完成或取消');
@@ -79,4 +104,8 @@ const route=async(req,res)=>{
  const content=staticAssets.get(file);res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8','x-content-type-options':'nosniff','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(content);
 };
 const server=http.createServer((req,res)=>{route(req,res).catch(e=>{if(!res.headersSent)json(res,e.status||500,{error:sanitize(e.message||'内部错误')});else res.end()})});
-server.listen(port,host,()=>{console.log('A.Manage Web: http://'+host+':'+port);console.log('运行数据目录：'+data)});
+server.listen(port,host,()=>{
+ console.log('A.Manage Web: http://'+host+':'+port);
+ if(!process.env.A_MANAGE_ACCESS_KEY)console.log('直接启动访问地址（请勿转发）：http://'+host+':'+port+'/#access='+accessKey);
+ console.log('运行数据目录：'+data);
+});
