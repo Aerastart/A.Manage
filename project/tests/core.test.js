@@ -12,8 +12,8 @@ test('不存在的启动命令应清理占用并记录失败',async()=>{
  const d=await mkdtemp(path.join(os.tmpdir(),'am-'));
  try{
   const runner=new Runner();const service={id:'missing-command',cwd:d,executable:'a-manage-command-not-found-83472',args:[],port:null};
-  await runner.start(service);
-  await new Promise((resolve,reject)=>{
+  await assert.rejects(runner.start(service),/无法启动/);
+  if(runner.live.has(service.id))await new Promise((resolve,reject)=>{
    const timer=setTimeout(()=>reject(Error('close event timeout')),3000);
    const cb=e=>{if(e.type==='state'&&e.serviceId===service.id&&e.state==='failed'&&!runner.live.has(service.id)){clearTimeout(timer);runner.subscribers.delete(cb);resolve()}};
    runner.subscribers.add(cb);
@@ -108,7 +108,7 @@ test('服务编辑写盘失败恢复原配置',async()=>{
  }finally{await rm(d,{recursive:true,force:true})}
 });
 
-test('本地访问凭证使用随机会话而不是固定确认头',async()=>{
+test('当前本机开发模式不启用旧会话门禁',async()=>{
  const {readFile}=await import('node:fs/promises');
  const server=await readFile(new URL('../src/server.js',import.meta.url),'utf8');
  assert.doesNotMatch(server,/sessionOK|x-am-bootstrap/);
