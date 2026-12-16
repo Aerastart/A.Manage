@@ -4,7 +4,8 @@ import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import net from 'node:net';
 import http from 'node:http';
-import {readFile} from 'node:fs/promises';
+import {readFile,realpath} from 'node:fs/promises';
+import crypto from 'node:crypto';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const host='127.0.0.1';
 let port=Number(process.env.A_MANAGE_PORT||4178);
@@ -12,6 +13,8 @@ if(!Number.isInteger(port)||port<1||port>65535)throw Error('A_MANAGE_PORT 必须
 let url='http://'+host+':'+port+'/';
 const version=JSON.parse(await readFile(path.join(root,'../package.json'),'utf8')).version;
 if(!process.env.A_MANAGE_DATA_DIR)throw Error('启动阶段：缺少 A_MANAGE_DATA_DIR，请使用正式 CMD 入口');
+const data=await realpath(process.env.A_MANAGE_DATA_DIR);
+const dataIdentity=crypto.createHash('sha256').update(process.platform==='win32'?data.toLowerCase():data).digest('hex');
 const occupied=(port)=>new Promise(resolve=>{
  const socket=net.connect({host,port});
  socket.setTimeout(400);
@@ -34,7 +37,7 @@ const existing=()=>new Promise(resolve=>{
   let body='';res.setEncoding('utf8');
   res.on('data',chunk=>{body+=chunk;if(body.length>4096){req.destroy();resolve(false)}});
   res.on('error',()=>resolve(false));
-  res.on('end',()=>{try{const info=JSON.parse(body);resolve(res.statusCode===200&&info.application==='A.Manage'&&info.mode==='local-development'&&info.status==='ok'&&info.version===version)}catch{resolve(false)}});
+  res.on('end',()=>{try{const info=JSON.parse(body);resolve(res.statusCode===200&&info.application==='A.Manage'&&info.mode==='local-development'&&info.status==='ok'&&info.version===version&&info.dataIdentity===dataIdentity)}catch{resolve(false)}});
  });
  req.on('error',()=>resolve(false));req.on('timeout',()=>{req.destroy();resolve(false)});
 });
