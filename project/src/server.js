@@ -17,21 +17,6 @@ let pickerBusy=false;
 const host=process.env.A_MANAGE_HOST||'127.0.0.1';const port=Number(process.env.A_MANAGE_PORT||4178);
 if(host!=='127.0.0.1'&&host!=='::1')throw new Error('首期仅允许回环地址监听，远程访问需要单独安全设计');
 const operations=new Map();const inFlight=new Map();
-// Per-launch capability and HttpOnly browser session; a fixed confirmation header is not authentication.
-const accessKey=process.env.A_MANAGE_ACCESS_KEY||crypto.randomBytes(32).toString('hex');
-if(!/^[0-9a-f]{64}$/.test(accessKey))throw Error('A_MANAGE_ACCESS_KEY 必须是 32 字节随机十六进制');
-const sessions=new Map();
-
-const equalSecret=(a,b)=>typeof a==='string'&&typeof b==='string'&&/^[0-9a-f]{64}$/.test(a)&&/^[0-9a-f]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));
-const sessionOK=req=>{
- const cookie=String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('am_session='));
- const token=cookie?.slice('am_session='.length);
- if(!token)return false;
- const expiry=sessions.get(token);
- if(!expiry)return false;
- if(expiry<Date.now()){sessions.delete(token);return false}
- return true;
-};
 // Static assets are immutable during one server run: avoid filesystem reads on each page navigation.
 const staticAssets=new Map();for(const name of ['index.html','app.js','style.css'])staticAssets.set(name,await fs.readFile(path.join(web,name)));
 // The registry is loaded once; snapshots are materialized only after a change, not per request.
@@ -48,16 +33,6 @@ const route=async(req,res)=>{
  }
  if(url.startsWith('/api/')){
  if(!originOK(req))throw fail(403,'Origin 不允许');
- if(url==='/api/v1/session'&&method==='POST'){
-  if(!req.headers.origin||!originOK(req))throw fail(403,'会话建立必须来自同源浏览器');
-  if(!equalSecret(req.headers['x-am-bootstrap'],accessKey))throw fail(403,'未授权的本机客户端');
-  const token=crypto.randomBytes(32).toString('hex');
-  sessions.set(token,Date.now()+8*60*60*1000);
-  if(sessions.size>64){for(const [key,expires] of sessions){if(expires<Date.now()||sessions.size>64)sessions.delete(key)}}
-  res.setHeader('set-cookie','am_session='+token+'; HttpOnly; SameSite=Strict; Path=/api; Max-Age=28800');
-  return json(res,200,{authorized:true});
- }
- if(!sessionOK(req))throw fail(401,'未授权：请从 A.Manage 启动器打开页面');
  if(method!=='GET'&&(req.headers.origin===undefined||req.headers['x-am-action']!=='confirmed'))throw fail(403,'操作需要同源浏览器明确确认');
  if(url==='/api/v1/pick-directory'&&method==='POST'){
   if(process.platform!=='win32')throw fail(501,'目录选择目前仅支持 Windows');
@@ -97,7 +72,7 @@ const route=async(req,res)=>{
  const job={action:b.action,promise:(async()=>{const result={operationId:crypto.randomUUID(),serviceId:m[1],action:b.action,result:await runner[b.action](service)};operations.set(scope,result);if(operations.size>5000)operations.delete(operations.keys().next().value);return result})()};
  inFlight.set(scope,job);
  try{return json(res,202,await job.promise)}finally{inFlight.delete(scope)}}
- if(url==='/api/v1/events'&&method==='GET'){res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache, no-transform','connection':'keep-alive'});res.write(': connected\n\n');const cb=e=>{if(!sessionOK(req)){res.end();return}res.write('data: '+JSON.stringify(e)+'\n\n')};runner.subscribers.add(cb);const timer=setInterval(()=>{if(!sessionOK(req)){res.end();return}res.write(': heartbeat\n\n')},15000);res.on('close',()=>{clearInterval(timer);runner.subscribers.delete(cb)});return}
+ if(url==='/api/v1/events'&&method==='GET'){res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache, no-transform','connection':'keep-alive'});res.write(': connected\n\n');const cb=e=>{res.write('data: '+JSON.stringify(e)+'\n\n')};runner.subscribers.add(cb);const timer=setInterval(()=>{res.write(': heartbeat\n\n')},15000);res.on('close',()=>{clearInterval(timer);runner.subscribers.delete(cb)});return}
  throw fail(404,'接口不存在')}
  if(method!=='GET')throw fail(405,'不支持的方法');
  const file=url==='/'?'index.html':url.slice(1);if(!['index.html','app.js','style.css'].includes(file))throw fail(404,'资源不存在');
@@ -107,6 +82,6 @@ const server=http.createServer((req,res)=>{route(req,res).catch(e=>{if(!res.head
 server.listen(port,host,()=>{
  if(process.connected)process.send({type:'am-ready',port});
  console.log('A.Manage Web: http://'+host+':'+port);
- if(!process.env.A_MANAGE_ACCESS_KEY)console.log('直接启动访问地址（请勿转发）：http://'+host+':'+port+'/#access='+accessKey);
+
  console.log('运行数据目录：'+data);
 });
