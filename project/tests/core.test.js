@@ -79,3 +79,31 @@ test('外部端口可达不代表目标服务健康或归属',async()=>{
  const listener=net.createServer();await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));
  try{const port=listener.address().port;const runner={state:()=>({state:'running'})};const result=await checkService({id:'external',port},runner);assert.equal(result.port.reachable,true);assert.equal(result.port.ownership,'unverified');assert.equal(result.health,'unknown');assert.equal(result.webUrl,null)}finally{await new Promise(resolve=>listener.close(resolve))}
 });
+
+test('编辑服务参数验证失败时不得污染内存配置或磁盘',async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-edit-'));
+ try{
+  const r=new Registry(path.join(d,'registry.json'));const p=await r.add({root:d,name:'project'});
+  const s=await r.addService(p.id,{name:'original',cwd:d,executable:process.execPath,args:['--version'],port:4178});
+  await assert.rejects(r.updateService(s.id,{name:'changed',args:[42]}),{status:400});
+  assert.equal(s.name,'original');assert.deepEqual(s.args,['--version']);
+  const loaded=new Registry(r.file);await loaded.load();assert.equal(loaded.find(s.id).service.name,'original');
+ }finally{await rm(d,{recursive:true,force:true})}
+});
+test('服务编辑可持久化全部启动字段，且拒绝跨项目工作目录',async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-edit-'));const other=await mkdtemp(path.join(os.tmpdir(),'am-other-'));
+ try{
+  const r=new Registry(path.join(d,'registry.json'));const p=await r.add({root:d});
+  const s=await r.addService(p.id,{name:'old',cwd:d,executable:process.execPath,args:[]});
+  await r.updateService(s.id,{name:'new',cwd:d,executable:'node',args:['server.js'],port:8080});
+  const loaded=new Registry(r.file);await loaded.load();assert.deepEqual(loaded.find(s.id).service.args,['server.js']);assert.equal(loaded.find(s.id).service.port,8080);
+  await assert.rejects(r.updateService(s.id,{name:'bad',cwd:other}),{status:400});assert.equal(s.name,'new');
+ }finally{await rm(d,{recursive:true,force:true});await rm(other,{recursive:true,force:true})}
+});
+test('服务编辑写盘失败恢复原配置',async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-edit-'));
+ try{const r=new Registry(path.join(d,'registry.json'));const p=await r.add({root:d});const s=await r.addService(p.id,{executable:'node',args:['a']});
+ r.save=async()=>{throw Error('disk error')};await assert.rejects(r.updateService(s.id,{name:'changed',args:['b']}),/disk error/);
+ assert.deepEqual(s.args,['a']);assert.notEqual(s.name,'changed');
+ }finally{await rm(d,{recursive:true,force:true})}
+});

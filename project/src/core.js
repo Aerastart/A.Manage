@@ -84,12 +84,14 @@ export class Registry {
   return this.mutate(async()=>{const index=this.projects.findIndex(x=>x.id===projectId);if(index<0)throw fail(404,'项目不存在');const p=this.projects[index];if(p.services.length)throw fail(409,'请先取消登记项目内的全部服务');this.projects.splice(index,1);try{await this.save()}catch(e){this.projects.splice(index,0,p);throw e}return {removed:true,id:projectId}});
  }
  async updateService(serviceId,input){
-  return this.mutate(async()=>{const {project,service}=this.find(serviceId);const before={...service};
-   if(input.name!==undefined){if(typeof input.name!=='string'||!input.name.trim()||input.name.length>100)throw fail(400,'服务名称无效');service.name=input.name.trim()}
-   if(input.port!==undefined){if(input.port!==null&&(!Number.isInteger(input.port)||input.port<1||input.port>65535))throw fail(400,'端口无效');service.port=input.port}
-   if(input.executable!==undefined){if(typeof input.executable!=='string'||!input.executable.trim()||/[\r\n\0]/.test(input.executable))throw fail(400,'可执行文件无效');service.executable=input.executable}
-   if(input.args!==undefined){if(!Array.isArray(input.args)||input.args.length>64||input.args.some(a=>typeof a!=='string'||a.length>4096))throw fail(400,'参数无效');service.args=input.args}
-   if(input.cwd!==undefined){const cwd=await rootPath(input.cwd);const rel=path.relative(project.root,cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw fail(400,'工作目录超出项目范围');service.cwd=cwd}
+  return this.mutate(async()=>{
+   const {project,service}=this.find(serviceId);const next={...service};
+   if(input.name!==undefined){if(typeof input.name!=='string'||!input.name.trim()||input.name.length>100)throw fail(400,'服务名称无效');next.name=input.name.trim()}
+   if(input.port!==undefined){if(input.port!==null&&(!Number.isInteger(input.port)||input.port<1||input.port>65535))throw fail(400,'端口无效');next.port=input.port}
+   if(input.executable!==undefined){if(typeof input.executable!=='string'||!input.executable.trim()||/[\r\n\0]/.test(input.executable))throw fail(400,'可执行文件无效');next.executable=input.executable}
+   if(input.args!==undefined){if(!Array.isArray(input.args)||input.args.length>64||input.args.some(a=>typeof a!=='string'||a.length>4096))throw fail(400,'参数无效');next.args=[...input.args]}
+   if(input.cwd!==undefined){const cwd=await rootPath(input.cwd);const rel=path.relative(project.root,cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw fail(400,'工作目录超出项目范围');next.cwd=cwd}
+   const before={...service};Object.assign(service,next);
    try{await this.save()}catch(e){Object.assign(service,before);throw e}return service;
   });
  }
