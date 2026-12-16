@@ -4,11 +4,14 @@ import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import net from 'node:net';
 import http from 'node:http';
+import {readFile} from 'node:fs/promises';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const host='127.0.0.1';
 const port=Number(process.env.A_MANAGE_PORT||4178);
 if(!Number.isInteger(port)||port<1||port>65535)throw Error('A_MANAGE_PORT 必须为有效端口');
 const url='http://'+host+':'+port+'/';
+const version=JSON.parse(await readFile(path.join(root,'../package.json'),'utf8')).version;
+if(!process.env.A_MANAGE_DATA_DIR)throw Error('启动阶段：缺少 A_MANAGE_DATA_DIR，请使用正式 CMD 入口');
 const occupied=()=>new Promise(resolve=>{
  const socket=net.connect({host,port});
  socket.setTimeout(400);
@@ -31,7 +34,7 @@ const existing=()=>new Promise(resolve=>{
   let body='';res.setEncoding('utf8');
   res.on('data',chunk=>{body+=chunk;if(body.length>4096){req.destroy();resolve(false)}});
   res.on('error',()=>resolve(false));
-  res.on('end',()=>{try{const info=JSON.parse(body);resolve(res.statusCode===200&&info.application==='A.Manage'&&info.mode==='local-development'&&info.status==='ok')}catch{resolve(false)}});
+  res.on('end',()=>{try{const info=JSON.parse(body);resolve(res.statusCode===200&&info.application==='A.Manage'&&info.mode==='local-development'&&info.status==='ok'&&info.version===version)}catch{resolve(false)}});
  });
  req.on('error',()=>resolve(false));req.on('timeout',()=>{req.destroy();resolve(false)});
 });
@@ -47,7 +50,7 @@ if(await occupied()){
 const child=spawn(process.execPath,[path.join(root,'server.js')],{cwd:path.dirname(root),stdio:['inherit','inherit','inherit','ipc'],windowsHide:false,env:{...process.env,A_MANAGE_HOST:host}});
 let closed=false;
 child.once('error',e=>{closed=true;console.error('A.Manage 启动失败:',e.message);process.exitCode=1});
-child.once('exit',code=>{closed=true;process.exitCode=code??1});
+child.once('exit',(code,signal)=>{closed=true;process.exitCode=code??1;if(code!==0)console.error('Web 服务退出：'+String(code??signal))});
 const ready=await new Promise(resolve=>{
  const timer=setTimeout(()=>finish(false),10000);
  function finish(value){clearTimeout(timer);child.off('message',onMessage);child.off('exit',onExit);child.off('error',onExit);resolve(value)}
