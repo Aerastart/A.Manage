@@ -202,3 +202,9 @@ test('删除服务及项目同步清理组合引用，写入失败恢复原引�
 test('停止超时释放操作锁但保留未知进程归属',async()=>{
  const r=new Runner();const s={id:'stop-timeout',executable:'node.exe'};const child={pid:12345,exitCode:null,killed:false,kill(){this.killed=true;return true}};r.live.set(s.id,{child,state:'running'});r.waitForClose=async()=>{throw Error('timeout')};await assert.rejects(r.stop(s),/timeout/);assert.equal(r.stopping.has(s.id),false);assert.equal(r.state(s).state,'unknown');assert.equal(r.live.get(s.id).child,child);
 });
+
+
+test('历史组合悬空引用拒绝加载且保留原文件',async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-invalid-group-'));
+ try{const file=path.join(d,'registry.json');const raw=JSON.stringify({schema:1,projects:[],categories:[],groups:[{name:'old',services:['missing']}]});await writeFile(file,raw);const r=new Registry(file);await assert.rejects(r.load(),/组合记录无效/);const {readFile}=await import('node:fs/promises');assert.equal(await readFile(file,'utf8'),raw)}finally{await rm(d,{recursive:true,force:true})}
+});
