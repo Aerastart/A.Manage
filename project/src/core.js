@@ -185,6 +185,15 @@ export class Runner {
  // Do not delay returning the spawn acknowledgement: callers may subscribe to exit immediately.
  // Readiness is deliberately independent of spawn acknowledgement.
  return {state:item.state,pid:child.pid||null,ready:false,note:item.state==='failed'?'启动后进程已退出，请查看日志':'仅确认进程创建，不代表服务就绪'}}finally{this.pending.delete(s.id)}}
+ async waitForClose(serviceId,item){
+  if(this.live.get(serviceId)!==item)return;
+  await new Promise((resolve,reject)=>{
+   const done=()=>{clearTimeout(timer);item.child.removeListener('close',done);resolve()};
+   const timer=setTimeout(()=>{item.child.removeListener('close',done);reject(fail(409,'停止超时，进程尚未确认退出'))},10000);
+   item.child.once('close',done);
+   if(this.live.get(serviceId)!==item)done();
+  });
+ }
  async stop(s,{force=false,internalRestart=false}={}){
   if(this.pending.has(s.id)||this.stopping.has(s.id)||(this.restarting.has(s.id)&&!internalRestart))throw fail(409,'服务正在操作');
   const item=this.live.get(s.id);if(!item)throw fail(409,'只能停止由当前 A.Manage 实例启动的服务');
@@ -204,12 +213,7 @@ export class Runner {
   try{
    if(!item.child.kill('SIGTERM')&&this.live.get(s.id)===item)throw fail(409,'停止信号发送失败');
    if(this.live.get(s.id)===item)this.emit({type:'state',serviceId:s.id,state:'stopping'});
-   if(this.live.get(s.id)===item)await new Promise((resolve,reject)=>{
-    const done=()=>{clearTimeout(timer);resolve()};
-    const timer=setTimeout(()=>{item.child.removeListener('close',done);reject(fail(409,'停止超时，进程尚未确认退出'))},10000);
-    item.child.once('close',done);
-    if(this.live.get(s.id)!==item){item.child.removeListener('close',done);done()}
-   });
+   await this.waitForClose(s.id,item);
    return {state:'stopped'};
   }catch(e){if(this.live.get(s.id)===item&&!item.child.killed){item.state='running';this.stopping.delete(s.id)}throw e}
  }
@@ -221,13 +225,6 @@ export class Runner {
    const item=this.live.get(s.id);
    if(!item)throw fail(409,'没有当前管理器持有的进程，拒绝将未知状态当作可重启');
    await this.stop(s,{internalRestart:true});
-   if(this.live.get(s.id)===item)await new Promise((resolve,reject)=>{
-    let finished=false;
-    const done=()=>{if(finished)return;finished=true;clearTimeout(timer);resolve()};
-    const timer=setTimeout(()=>{if(finished)return;finished=true;item.child.removeListener('close',done);reject(fail(409,'停止超时，拒绝重复启动'))},10000);
-    item.child.once('close',done);
-    if(this.live.get(s.id)!==item)done();
-   });
    return await this.start(s,{internalRestart:true});
   }finally{this.restarting.delete(s.id)}
  }
