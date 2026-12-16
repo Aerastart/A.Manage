@@ -79,7 +79,10 @@ export async function suggestServices(root,{maxEntries=1800,maxDepth=6}={}){
   s.classification=s.priority>=70?'preferred-candidate':'secondary-candidate';
  }
  suggestions.sort((a,b)=>b.priority-a.priority||a.source.localeCompare(b.source));
- return {suggestions,scanned,truncated,warning:'目录只读取一次并共享条目预算；仅扫描文件名与受限 package.json 清单，不执行脚本；所有候选均未验证，启动前必须人工确认。'};
+ const nativePrimary=suggestions.filter(s=>s.priority===90);
+ if(nativePrimary.length){for(const s of suggestions){if(s.priority<90)s.classification='secondary-candidate'}}
+ const parentEntryHint=path.basename(base).toLowerCase()==='project'?'如果正式启动 CMD 位于上一级目录，请登记包含该启动器的项目根目录。':null;
+ return {suggestions,scanned,truncated,parentEntryHint,warning:'目录只读取一次并共享条目预算；仅扫描文件名与受限 package.json 清单，不执行脚本；所有候选均未验证，启动前必须人工确认。'};
 }
 export class Registry {
  constructor(file){this.file=file;this.projects=[];this.writeQueue=Promise.resolve()}
@@ -164,7 +167,8 @@ export class Runner {
  child.on('spawn',()=>{if(item.state==='starting')item.state='running';this.emit({type:'state',serviceId:s.id,state:item.state,pid:child.pid})});
  child.on('error',e=>{push('error',e.message+'\n');item.state='failed';item.lastError=sanitize(e.message);this.emit({type:'state',serviceId:s.id,state:'failed',error:item.lastError})});
  child.on('close',(code,signal)=>{flush();item.exitCode=code;item.state=code===0||item.state==='stopping'?'stopped':'failed';this.history.set(s.id,{state:item.state,exitCode:code,lines:item.lines,detectedPort:item.detectedPort,lastError:item.lastError||((code!==0&&item.state!=='stopped')?'进程退出，退出码 '+String(code??signal):null),stoppedAt:new Date().toISOString()});if(this.live.get(s.id)===item)this.live.delete(s.id);this.stopping.delete(s.id);this.emit({type:'state',serviceId:s.id,state:item.state,exitCode:code,signal})});
- return {state:'starting',pid:child.pid||null}}finally{this.pending.delete(s.id)}}
+ await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',e=>reject(fail(400,'无法启动 '+s.executable+'：'+sanitize(e.message))))});
+ return {state:item.state,pid:child.pid||null}}finally{this.pending.delete(s.id)}}
  async stop(s,{force=false,internalRestart=false}={}){
   if(this.pending.has(s.id)||this.stopping.has(s.id)||(this.restarting.has(s.id)&&!internalRestart))throw fail(409,'服务正在操作');
   const item=this.live.get(s.id);if(!item)throw fail(409,'只能停止由当前 A.Manage 实例启动的服务');
