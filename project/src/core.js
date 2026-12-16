@@ -85,12 +85,28 @@ export async function suggestServices(root,{maxEntries=1800,maxDepth=6}={}){
  return {suggestions,scanned,truncated,parentEntryHint,warning:'目录只读取一次并共享条目预算；仅扫描文件名与受限 package.json 清单，不执行脚本；所有候选均未验证，启动前必须人工确认。'};
 }
 export class Registry {
- constructor(file){this.file=file;this.projects=[];this.writeQueue=Promise.resolve()}
+ constructor(file){this.file=file;this.projects=[];this.categories=[];this.groups=[];this.writeQueue=Promise.resolve()}
  mutate(fn){const task=this.writeQueue.then(fn);this.writeQueue=task.catch(()=>{});return task}
- async load(){try{const j=JSON.parse(await fs.readFile(this.file,'utf8'));if(j.schema!==1||!Array.isArray(j.projects)||j.projects.some(p=>!p||typeof p.id!=='string'||typeof p.name!=='string'||typeof p.root!=='string'||!Array.isArray(p.services)||p.services.some(s=>!s||typeof s.id!=='string'||typeof s.name!=='string'||typeof s.cwd!=='string'||typeof s.executable!=='string'||!Array.isArray(s.args)||s.args.some(a=>typeof a!=='string'))))throw Error('registry.json 结构无效，原文件保留，请恢复有效备份');this.projects=j.projects}catch(e){if(e.code!=='ENOENT')throw e}}
- async save(){await fs.mkdir(path.dirname(this.file),{recursive:true});const temp=this.file+'.'+process.pid+'.'+crypto.randomUUID()+'.tmp';try{await fs.writeFile(temp,JSON.stringify({schema:1,projects:this.projects},null,2),{mode:0o600});await fs.rename(temp,this.file)}catch(e){await fs.rm(temp,{force:true}).catch(()=>{});throw e}}
+ async load(){try{const j=JSON.parse(await fs.readFile(this.file,'utf8'));if(j.schema!==1||!Array.isArray(j.projects)||j.projects.some(p=>!p||typeof p.id!=='string'||typeof p.name!=='string'||typeof p.root!=='string'||!Array.isArray(p.services)||p.services.some(s=>!s||typeof s.id!=='string'||typeof s.name!=='string'||typeof s.cwd!=='string'||typeof s.executable!=='string'||!Array.isArray(s.args)||s.args.some(a=>typeof a!=='string'))))throw Error('registry.json 结构无效，原文件保留，请恢复有效备份');this.projects=j.projects;this.categories=Array.isArray(j.categories)?j.categories:[];this.groups=Array.isArray(j.groups)?j.groups:[]}catch(e){if(e.code!=='ENOENT')throw e}}
+ async save(){await fs.mkdir(path.dirname(this.file),{recursive:true});const temp=this.file+'.'+process.pid+'.'+crypto.randomUUID()+'.tmp';try{await fs.writeFile(temp,JSON.stringify({schema:1,projects:this.projects,categories:this.categories,groups:this.groups},null,2),{mode:0o600});await fs.rename(temp,this.file)}catch(e){await fs.rm(temp,{force:true}).catch(()=>{});throw e}}
  async add(input){const root=await rootPath(input.root);return this.mutate(async()=>{if(this.projects.some(p=>p.root.toLowerCase()===root.toLowerCase()))throw fail(409,'项目已登记');const project={id:id(),name:String(input.name||(path.basename(root).toLowerCase()==='project'?path.basename(path.dirname(root)):path.basename(root))).slice(0,100),root,services:[],createdAt:new Date().toISOString()};this.projects.push(project);try{await this.save()}catch(e){this.projects.splice(this.projects.indexOf(project),1);throw e}return project})}
  async addService(projectId,input){const cwd=await rootPath(input.cwd||this.projects.find(x=>x.id===projectId)?.root||'');return this.mutate(async()=>{const p=this.projects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');const rel=path.relative(p.root,cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw fail(400,'服务工作目录必须位于项目根目录内');if(typeof input.executable!=='string'||!input.executable.trim()||/[\r\n\0]/.test(input.executable))throw fail(400,'可执行文件无效');if(!Array.isArray(input.args)||input.args.some(a=>typeof a!=='string'||a.length>4096)||input.args.length>64)throw fail(400,'参数无效');if(p.services.some(s=>serviceCommandKey(s)===serviceCommandKey({...input,cwd})))throw fail(409,'相同启动入口已登记');const s={id:id(),name:String(input.name||input.executable).slice(0,100),cwd,executable:input.executable,args:input.args,port:Number.isInteger(input.port)&&input.port>0&&input.port<65536?input.port:null,createdAt:new Date().toISOString()};p.services.push(s);try{await this.save()}catch(e){p.services.splice(p.services.indexOf(s),1);throw e}return s})}
+ async updateWorkspace(input){
+ return this.mutate(async()=>{
+ const categories=input.categories,groups=input.groups,assignments=input.assignments;
+ if(!Array.isArray(categories)||!Array.isArray(groups)||!Array.isArray(assignments)||categories.length>200||groups.length>200)throw fail(400,'工作区配置无效');
+ const valid=x=>typeof x==='string'&&x.trim()&&x.length<=100;
+ if(categories.some(x=>!valid(x))||new Set(categories).size!==categories.length)throw fail(400,'分类名称无效或重复');
+ const ids=new Set(this.projects.flatMap(p=>p.services.map(s=>s.id)));
+ if(groups.some(g=>!g||!valid(g.name)||!Array.isArray(g.services)||g.services.some(s=>!ids.has(s)))||new Set(groups.map(g=>g.name)).size!==groups.length)throw fail(400,'组合无效或包含未登记服务');
+ if(assignments.some(a=>!a||!this.projects.some(p=>p.id===a.id)||(a.category!==null&&!categories.includes(a.category))))throw fail(400,'项目分类无效');
+ const old={categories:this.categories,groups:this.groups,projects:this.projects};
+ this.categories=[...categories];this.groups=groups.map(g=>({name:g.name,services:[...new Set(g.services)]}));
+ this.projects=this.projects.map(p=>({...p,category:assignments.find(a=>a.id===p.id)?.category??null}));
+ try{await this.save()}catch(e){Object.assign(this,old);throw e}
+ return {categories:this.categories,groups:this.groups};
+ });
+ }
  async renameProject(projectId,name){
   if(typeof name!=='string'||!name.trim()||name.length>100)throw fail(400,'项目名称无效');
   return this.mutate(async()=>{const p=this.projects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');const before=p.name;p.name=name.trim();try{await this.save()}catch(e){p.name=before;throw e}return p});
