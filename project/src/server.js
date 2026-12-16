@@ -64,8 +64,8 @@ const route=async(req,res)=>{
   if(pickerBusy)throw fail(409,'已有目录选择窗口，请先完成或取消');
   pickerBusy=true;
   try{
-   const script="Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = '选择已有项目文件夹（仅登记，不修改目录）'; $dialog.ShowNewFolderButton = $false; if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.SelectedPath) }";
-   const {stdout}=await execFileAsync('powershell.exe',['-NoProfile','-NonInteractive','-STA','-Command',script],{windowsHide:false,timeout:120000,maxBuffer:16384});
+   const script="Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); $owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.Opacity = 0; $owner.Show(); try { $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = '选择已有项目文件夹（仅登记，不修改目录）'; $dialog.ShowNewFolderButton = $false; if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.SelectedPath) } } finally { $dialog.Dispose(); $owner.Dispose() }";
+   const {stdout}=await execFileAsync('powershell.exe',['-NoProfile','-STA','-Command',script],{windowsHide:false,encoding:'utf8',timeout:120000,maxBuffer:16384});
    const selected=stdout.trim();if(!selected)return json(res,200,{cancelled:true});
    const root=await fs.realpath(selected);if(!(await fs.stat(root)).isDirectory())throw fail(400,'所选路径不是目录');
    return json(res,200,{cancelled:false,root});
@@ -76,8 +76,8 @@ const route=async(req,res)=>{
   if(pickerBusy)throw fail(409,'已有选择窗口，请先完成或取消');
   pickerBusy=true;
   try{
-   const script="Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.OpenFileDialog; $dialog.Title = '选择已有启动程序或脚本'; $dialog.Filter = '启动文件 (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|所有文件 (*.*)|*.*'; $dialog.CheckFileExists = $true; if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.FileName) }";
-   const {stdout}=await execFileAsync('powershell.exe',['-NoProfile','-NonInteractive','-STA','-Command',script],{windowsHide:false,timeout:120000,maxBuffer:16384});
+   const script="Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); $owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.Opacity = 0; $owner.Show(); try { $dialog = New-Object System.Windows.Forms.OpenFileDialog; $dialog.Title = '选择已有启动程序或脚本'; $dialog.Filter = '启动文件 (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|所有文件 (*.*)|*.*'; $dialog.CheckFileExists = $true; if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.FileName) } } finally { $dialog.Dispose(); $owner.Dispose() }";
+   const {stdout}=await execFileAsync('powershell.exe',['-NoProfile','-STA','-Command',script],{windowsHide:false,encoding:'utf8',timeout:120000,maxBuffer:16384});
    return json(res,200,stdout.trim()?{cancelled:false,file:stdout.trim()}:{cancelled:true});
   }catch(e){throw fail(500,'无法选择文件：'+sanitize(e.message))}finally{pickerBusy=false}
  }
