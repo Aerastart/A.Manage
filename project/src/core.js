@@ -106,6 +106,7 @@ export class Registry {
    if(input.executable!==undefined){if(typeof input.executable!=='string'||!input.executable.trim()||/[\r\n\0]/.test(input.executable))throw fail(400,'可执行文件无效');next.executable=input.executable}
    if(input.args!==undefined){if(!Array.isArray(input.args)||input.args.length>64||input.args.some(a=>typeof a!=='string'||a.length>4096))throw fail(400,'参数无效');next.args=[...input.args]}
    if(input.cwd!==undefined){const cwd=await rootPath(input.cwd);const rel=path.relative(project.root,cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw fail(400,'工作目录超出项目范围');next.cwd=cwd}
+   if(project.services.some(s=>s.id!==serviceId&&serviceCommandKey(s)===serviceCommandKey(next)))throw fail(409,'相同启动入口已登记');
    const before={...service};Object.assign(service,next);
    try{await this.save()}catch(e){Object.assign(service,before);throw e}return service;
   });
