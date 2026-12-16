@@ -11,6 +11,11 @@ if not exist "%NODE_EXE%" (
  pause
  exit /b 1
 )
+if not exist "%~dp0src\launcher.js" (
+ echo [A.Manage] 缺少启动器源码
+ pause
+ exit /b 1
+)
 if not exist "%A_MANAGE_DATA_DIR%" (
  echo [A.Manage] 项目数据目录不存在: %A_MANAGE_DATA_DIR%
  echo 请先核验本项目数据目录，启动器不会自动修改其他路径。
