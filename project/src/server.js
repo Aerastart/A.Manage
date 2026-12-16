@@ -35,7 +35,6 @@ const host=process.env.A_MANAGE_HOST||'127.0.0.1';const port=Number(process.env.
 if(host!=='127.0.0.1'&&host!=='::1')throw new Error('首期仅允许回环地址监听，远程访问需要单独安全设计');
 const operations=new Map();const inFlight=new Map();const serviceLocks=new Set();
 const dataIdentity=crypto.createHash('sha256').update(process.platform==='win32'?data.toLowerCase():data).digest('hex');
-const batchOperations=new Map();const batchInFlight=new Map();
 async function locked(id,fn){if(serviceLocks.has(id))throw fail(409,'服务正在操作');if(serviceLocks.size>=4)throw fail(409,'全局操作并发已达上限，请稍后重试');serviceLocks.add(id);try{return await fn()}finally{serviceLocks.delete(id)}}
 // Static assets are immutable during one server run: avoid filesystem reads on each page navigation.
 const staticAssets=new Map();for(const name of ['index.html','app.js','style.css']){try{staticAssets.set(name,await fs.readFile(path.join(web,name)))}catch(e){throw new Error('启动阶段：加载 Web 资源 '+name+' 失败：'+e.message,{cause:e})}}
