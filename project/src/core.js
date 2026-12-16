@@ -144,6 +144,7 @@ export class Runner {
  const command=launchCommand(s);const child=spawn(command.executable,command.args,{cwd:s.cwd,env:childEnvironment(),windowsVerbatimArguments:command.windowsVerbatimArguments,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe'],detached:false});const item={child,state:'starting',startedAt:new Date().toISOString(),lines:[],exitCode:null,detectedPort:null,lastError:null};this.live.set(s.id,item);
  // Buffer stdout/stderr separately: credentials may be split across stream chunks.
  const buffers={stdout:'',stderr:'',error:''};
+ const discarding={stdout:false,stderr:false,error:false};
  const record=(kind,text)=>{
   if(!text)return;
   const value=sanitize(text).slice(0,4000);
@@ -153,14 +154,16 @@ export class Runner {
   this.emit({type:'log',serviceId:s.id,kind,line:value});
  };
  const push=(kind,chunk)=>{
-  buffers[kind]+=String(chunk);
+  let text=String(chunk);
+  if(discarding[kind]){const end=text.indexOf('\n');if(end<0)return;discarding[kind]=false;text=text.slice(end+1)}
+  buffers[kind]+=text;
   let index;
   while((index=buffers[kind].indexOf('\n'))>=0){
    const line=buffers[kind].slice(0,index).replace(/\r$/,'');
    buffers[kind]=buffers[kind].slice(index+1);record(kind,line);
   }
   // Bound memory; do not publish an incomplete line (which may contain half a secret).
-  if(buffers[kind].length>65536){record(kind,'[超长日志行已截断]');buffers[kind]=''}
+  if(buffers[kind].length>65536){record(kind,'[超长日志行已截断]');buffers[kind]='';discarding[kind]=true}
  };
  const flush=()=>{for(const kind of Object.keys(buffers)){if(buffers[kind])record(kind,buffers[kind]);buffers[kind]=''}};
  child.stdout.on('data',b=>push('stdout',b));child.stderr.on('data',b=>push('stderr',b));
@@ -221,9 +224,10 @@ export async function checkService(service,runner){
  const state=runner.state(service);const number=service.port||state.detectedPort||null;
  const reachable=number&&state.state==='running'?await portBusy(number):null;
  const webUrl=null;
+ const candidateUrl=reachable?('http://127.0.0.1:'+number+'/'):null;
  // Port availability alone is not proof that this service owns the listener.
  // Do not expose a clickable URL until ownership can be independently verified.
  const portOwnership='unverified';
  const health=state.state==='failed'?'failed':state.state==='stopped'?'stopped':state.state==='unknown'?'unknown':state.state==='running'?(number?(reachable?'unknown':'degraded'):'running-no-port'):'starting';
- return {serviceId:service.id,process:state,port:{number,reachable,ownership:portOwnership,source:service.port?'configured':state.detectedPort?'output':'unknown'},webUrl,health,checkedAt:new Date().toISOString(),note:reachable?'端口可达，但尚未核验监听进程归属；不提供可能误导的访问链接':null};
+ return {serviceId:service.id,process:state,port:{number,reachable,ownership:portOwnership,source:service.port?'configured':state.detectedPort?'output':'unknown'},webUrl,candidateUrl,health,checkedAt:new Date().toISOString(),note:reachable?'端口可达，但尚未核验监听进程归属；不提供可能误导的访问链接':null};
 }
