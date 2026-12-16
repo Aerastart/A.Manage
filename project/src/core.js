@@ -182,7 +182,8 @@ export class Runner {
  child.on('error',e=>{push('error',e.message+'\n');item.state='failed';item.lastError=sanitize(e.message);this.emit({type:'state',serviceId:s.id,state:'failed',error:item.lastError})});
  child.on('close',(code,signal)=>{flush();item.exitCode=code;item.state=code===0||item.state==='stopping'?'stopped':'failed';this.history.set(s.id,{state:item.state,exitCode:code,lines:item.lines,detectedPort:item.detectedPort,lastError:item.lastError||((code!==0&&item.state!=='stopped')?'进程退出，退出码 '+String(code??signal):null),stoppedAt:new Date().toISOString()});if(this.live.get(s.id)===item)this.live.delete(s.id);this.stopping.delete(s.id);this.emit({type:'state',serviceId:s.id,state:item.state,exitCode:code,signal})});
  await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',e=>reject(fail(400,'无法启动 '+s.executable+'：'+sanitize(e.message))))});
- await new Promise(resolve=>setTimeout(resolve,350));
+ // Do not delay returning the spawn acknowledgement: callers may subscribe to exit immediately.
+ // Readiness is deliberately independent of spawn acknowledgement.
  return {state:item.state,pid:child.pid||null,ready:false,note:item.state==='failed'?'启动后进程已退出，请查看日志':'仅确认进程创建，不代表服务就绪'}}finally{this.pending.delete(s.id)}}
  async stop(s,{force=false,internalRestart=false}={}){
   if(this.pending.has(s.id)||this.stopping.has(s.id)||(this.restarting.has(s.id)&&!internalRestart))throw fail(409,'服务正在操作');
