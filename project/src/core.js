@@ -79,37 +79,38 @@ export class Registry {
  async addService(projectId,input){const cwd=await rootPath(input.cwd||this.projects.find(x=>x.id===projectId)?.root||'');return this.mutate(async()=>{const p=this.projects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');const rel=path.relative(p.root,cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw fail(400,'服务工作目录必须位于项目根目录内');if(typeof input.executable!=='string'||!input.executable.trim()||/[\r\n\0]/.test(input.executable))throw fail(400,'可执行文件无效');if(!Array.isArray(input.args)||input.args.some(a=>typeof a!=='string'||a.length>4096)||input.args.length>64)throw fail(400,'参数无效');const s={id:id(),name:String(input.name||input.executable).slice(0,100),cwd,executable:input.executable,args:input.args,port:Number.isInteger(input.port)&&input.port>0&&input.port<65536?input.port:null,createdAt:new Date().toISOString()};p.services.push(s);try{await this.save()}catch(e){p.services.splice(p.services.indexOf(s),1);throw e}return s})}
  find(serviceId){for(const p of this.projects){const service=p.services.find(x=>x.id===serviceId);if(service)return {project:p,service}}throw fail(404,'服务不存在')}
 }
+// Minimal inherited environment: never pass unrelated project credentials into managed children.
+export function childEnvironment(source=process.env){
+ const allow=['SystemRoot','WINDIR','ComSpec','PATH','PATHEXT','TEMP','TMP','USERPROFILE','HOMEDRIVE','HOMEPATH','APPDATA','LOCALAPPDATA','PROGRAMFILES','PROGRAMFILES(X86)','PROGRAMW6432','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS','LANG','LC_ALL'];
+ const env={};for(const key of allow){const actual=Object.keys(source).find(k=>k.toUpperCase()===key.toUpperCase());if(actual&&typeof source[actual]==='string')env[actual]=source[actual]}
+ return env;
+}
 export class Runner {
  constructor(){this.live=new Map();this.history=new Map();this.subscribers=new Set();this.pending=new Set();this.stopping=new Set()}
  emit(event){const safe={...event,at:new Date().toISOString()};if(safe.line)safe.line=sanitize(safe.line);for(const cb of this.subscribers)cb(safe)}
- state(s){const p=this.live.get(s.id);return p?{state:p.state,pid:p.child.pid,startedAt:p.startedAt,exitCode:p.exitCode,detectedPort:p.detectedPort,lastError:p.lastError}:this.history.get(s.id)||{state:'stopped'}}
+ state(s){const p=this.live.get(s.id);return p?{state:p.state,pid:p.child.pid,startedAt:p.startedAt,exitCode:p.exitCode,detectedPort:p.detectedPort,lastError:p.lastError}:this.history.get(s.id)||{state:'unknown',reason:'当前管理器实例没有该服务的进程句柄'}}
  logs(s){return this.live.get(s.id)?.lines||this.history.get(s.id)?.lines||[]}
  async start(s){if(this.pending.has(s.id)||this.stopping.has(s.id)||this.live.has(s.id))throw fail(409,'服务已启动或正在操作');this.pending.add(s.id);try{if(s.port&&await portBusy(s.port))throw fail(409,'端口已被占用，禁止误杀外部服务');
- const child=spawn(s.executable,s.args,{cwd:s.cwd,env:process.env,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe'],detached:false});const item={child,state:'starting',startedAt:new Date().toISOString(),lines:[],exitCode:null,detectedPort:null,lastError:null};this.live.set(s.id,item);
+ const child=spawn(s.executable,s.args,{cwd:s.cwd,env:childEnvironment(),windowsHide:true,shell:false,stdio:['ignore','pipe','pipe'],detached:false});const item={child,state:'starting',startedAt:new Date().toISOString(),lines:[],exitCode:null,detectedPort:null,lastError:null};this.live.set(s.id,item);
  const push=(kind,chunk)=>{for(const line of String(chunk).split(/\r?\n/)){if(!line)continue;const value=sanitize(line).slice(0,4000);const match=value.match(/(?:https?:\/\/(?:localhost|127\.0\.0\.1):|(?:listening|port|端口)\s*(?:on|at|:|=|为)?\s*)(\d{2,5})/i);if(match&&Number(match[1])<=65535){item.detectedPort=Number(match[1]);this.emit({type:'port',serviceId:s.id,port:item.detectedPort})}item.lines.push({kind,line:value,at:new Date().toISOString()});if(item.lines.length>500)item.lines.shift();this.emit({type:'log',serviceId:s.id,kind,line:value})}};
  child.stdout.on('data',b=>push('stdout',b));child.stderr.on('data',b=>push('stderr',b));
  child.on('spawn',()=>{if(item.state==='starting')item.state='running';this.emit({type:'state',serviceId:s.id,state:item.state,pid:child.pid})});
  child.on('error',e=>{push('error',e.message);item.state='failed';item.lastError=sanitize(e.message);this.emit({type:'state',serviceId:s.id,state:'failed',error:item.lastError})});
  child.on('close',(code,signal)=>{item.exitCode=code;item.state=code===0||item.state==='stopping'?'stopped':'failed';this.history.set(s.id,{state:item.state,exitCode:code,lines:item.lines,detectedPort:item.detectedPort,lastError:item.lastError||((code!==0&&item.state!=='stopped')?'进程退出，退出码 '+String(code??signal):null),stoppedAt:new Date().toISOString()});if(this.live.get(s.id)===item)this.live.delete(s.id);this.stopping.delete(s.id);this.emit({type:'state',serviceId:s.id,state:item.state,exitCode:code,signal})});
  return {state:'starting',pid:child.pid||null}}finally{this.pending.delete(s.id)}}
- async stop(s){
+ async stop(s,{force=false}={}){
   if(this.pending.has(s.id)||this.stopping.has(s.id))throw fail(409,'服务正在操作');
   const item=this.live.get(s.id);if(!item)throw fail(409,'只能停止由当前 A.Manage 实例启动的服务');
   if(item.state==='stopping')throw fail(409,'正在停止');
+  if(process.platform==='win32'&&!force){
+   // Windows console/GUI descendants cannot be safely terminated as a tree
+   // without independent process ownership verification. Fail closed.
+   throw fail(409,'Windows 安全停止尚未完成进程树归属核验；拒绝强制结束，请使用服务自身退出方式');
+  }
+  if(force)throw fail(409,'强制终止尚未开放：缺少进程树归属验证，避免误停其他项目');
   this.stopping.add(s.id);item.state='stopping';
   try{
-   if(process.platform==='win32'){
-    // taskkill /T is required to stop common npm/node child process trees on Windows.
-    // PID is taken only from the live child handle, never from a persisted PID.
-    if(!Number.isSafeInteger(item.child.pid)||item.child.pid<=0)throw fail(409,'进程 PID 无效');
-    const result=await new Promise((resolve,reject)=>{
-     const killer=spawn('taskkill.exe',['/PID',String(item.child.pid),'/T','/F'],{shell:false,windowsHide:true,stdio:'ignore'});
-     killer.once('error',reject);killer.once('exit',code=>resolve(code));
-    });
-    if(result!==0&&this.live.get(s.id)===item)throw fail(409,'Windows 进程树停止失败');
-   }else{
-    if(!item.child.kill('SIGTERM')&&this.live.get(s.id)===item)throw fail(409,'停止信号发送失败');
-   }
+   if(!item.child.kill('SIGTERM')&&this.live.get(s.id)===item)throw fail(409,'停止信号发送失败');
    this.emit({type:'state',serviceId:s.id,state:'stopping'});
    return {state:'stopping'};
   }catch(e){if(this.live.get(s.id)===item)item.state='running';this.stopping.delete(s.id);throw e}

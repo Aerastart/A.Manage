@@ -59,3 +59,17 @@ test('无监听端口的正常运行进程不被误判为启动失败',async()=>
  const result=await checkService({id:'no-port',port:null},r);
  assert.equal(result.health,'running-no-port');assert.equal(result.webUrl,null);
 });
+
+test('子进程环境变量只允许基础运行变量，不继承其他项目秘密',async()=>{
+ const {childEnvironment}=await import('../src/core.js');
+ const result=childEnvironment({PATH:'safe',SystemRoot:'C:\\Windows',A_OTHER_PROJECT_TOKEN:'synthetic-secret',AWS_SECRET_ACCESS_KEY:'synthetic-secret',A_MANAGE_DATA_DIR:'private'});
+ assert.equal(result.PATH,'safe');assert.equal(result.SystemRoot,'C:\\Windows');
+ assert.equal(result.A_OTHER_PROJECT_TOKEN,undefined);assert.equal(result.AWS_SECRET_ACCESS_KEY,undefined);assert.equal(result.A_MANAGE_DATA_DIR,undefined);
+});
+test('未持有句柄的服务显示 unknown，不冒充 stopped',()=>{
+ const runner=new Runner();assert.equal(runner.state({id:'untracked'}).state,'unknown');
+});
+test('强制停止默认拒绝，不允许误杀其他进程',async()=>{
+ const runner=new Runner();const service={id:'force-blocked'};
+ await assert.rejects(runner.stop(service,{force:true}),{status:409});
+});
