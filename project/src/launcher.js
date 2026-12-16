@@ -7,12 +7,12 @@ import http from 'node:http';
 import {readFile} from 'node:fs/promises';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const host='127.0.0.1';
-const port=Number(process.env.A_MANAGE_PORT||4178);
+let port=Number(process.env.A_MANAGE_PORT||4178);
 if(!Number.isInteger(port)||port<1||port>65535)throw Error('A_MANAGE_PORT 必须为有效端口');
-const url='http://'+host+':'+port+'/';
+let url='http://'+host+':'+port+'/';
 const version=JSON.parse(await readFile(path.join(root,'../package.json'),'utf8')).version;
 if(!process.env.A_MANAGE_DATA_DIR)throw Error('启动阶段：缺少 A_MANAGE_DATA_DIR，请使用正式 CMD 入口');
-const occupied=()=>new Promise(resolve=>{
+const occupied=(port)=>new Promise(resolve=>{
  const socket=net.connect({host,port});
  socket.setTimeout(400);
  socket.once('connect',()=>{socket.destroy();resolve(true)});
@@ -38,7 +38,13 @@ const existing=()=>new Promise(resolve=>{
  });
  req.on('error',()=>resolve(false));req.on('timeout',()=>{req.destroy();resolve(false)});
 });
-if(await occupied()){
+if(await occupied(port)&&!await existing()){
+ const original=port;let found=false;
+ for(let candidate=4101;candidate<=4200;candidate++){if(candidate===original)continue;if(!await occupied(candidate)){port=candidate;url='http://'+host+':'+port+'/';found=true;break}}
+ if(!found)throw Error('A.Manage 保留端口范围 4101–4200 已占用');
+ console.warn('原端口 '+original+' 不可复用，改用 '+port+'，不结束其他进程。');
+}
+if(await occupied(port)){
  if(await existing()){
   console.log('A.Manage 已运行，直接打开现有页面。');
   openBrowser();
@@ -47,7 +53,7 @@ if(await occupied()){
   process.exitCode=1;
  }
 }else{
-const child=spawn(process.execPath,[path.join(root,'server.js')],{cwd:path.dirname(root),stdio:['inherit','inherit','inherit','ipc'],windowsHide:false,env:{...process.env,A_MANAGE_HOST:host}});
+const child=spawn(process.execPath,[path.join(root,'server.js')],{cwd:path.dirname(root),stdio:['inherit','inherit','inherit','ipc'],windowsHide:false,env:{...process.env,A_MANAGE_HOST:host,A_MANAGE_PORT:String(port)}});
 let closed=false;
 child.once('error',e=>{closed=true;console.error('A.Manage 启动失败:',e.message);process.exitCode=1});
 child.once('exit',(code,signal)=>{closed=true;process.exitCode=code??1;if(code!==0)console.error('Web 服务退出：'+String(code??signal))});
@@ -59,11 +65,11 @@ const ready=await new Promise(resolve=>{
  child.on('message',onMessage);child.once('exit',onExit);child.once('error',onExit);
 });
 if(child.connected)child.disconnect();
-if(ready&&!closed){
+if(ready&&!closed&&await existing()){
  console.log('A.Manage 已就绪：'+url);
  openBrowser();
 }else if(!closed){
- console.error('等待 Web 就绪超时，已终止本次启动，避免后台遗留进程。');
+ console.error('Web 就绪或 HTTP 健康验证失败，已终止本次启动，避免后台遗留进程。');
  child.kill();
  process.exitCode=1;
 }
