@@ -179,3 +179,6 @@ test('Windows 命令包装器不能用直接进程退出冒充整个服务树已
  assert.equal(command.windowsVerbatimArguments,true);
  assert.throws(()=>launchCommand({executable:'cmd.exe',args:['/d','/c','bad&command']},'win32'));
  });
+
+test('missing executable rejects start instead of reporting success',async()=>{const runner=new Runner();const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{await assert.rejects(runner.start({id:'missing-exe',cwd:d,executable:path.join(d,'missing-executable'),args:[]}),/无法启动/)}finally{await rm(d,{recursive:true,force:true})}});
+test('named native launcher takes priority over development scripts',async()=>{const {suggestServices}=await import('../src/core.js');const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{await writeFile(path.join(d,'启动.cmd'),'@echo off');await writeFile(path.join(d,'package.json'),JSON.stringify({scripts:{start:'node app.js','dev:tauri':'tauri dev'}}));const result=await suggestServices(d);assert.equal(result.suggestions[0].source,'启动.cmd');assert.equal(result.suggestions.filter(s=>s.classification==='preferred-candidate').length,1)}finally{await rm(d,{recursive:true,force:true})}});
