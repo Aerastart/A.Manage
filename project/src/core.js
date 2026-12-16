@@ -87,7 +87,7 @@ export class Registry {
  async load(){try{const j=JSON.parse(await fs.readFile(this.file,'utf8'));this.projects=Array.isArray(j.projects)?j.projects:[]}catch(e){if(e.code!=='ENOENT')throw e}}
  async save(){await fs.mkdir(path.dirname(this.file),{recursive:true});const temp=this.file+'.'+process.pid+'.'+crypto.randomUUID()+'.tmp';try{await fs.writeFile(temp,JSON.stringify({schema:1,projects:this.projects},null,2),{mode:0o600});await fs.rename(temp,this.file)}catch(e){await fs.rm(temp,{force:true}).catch(()=>{});throw e}}
  async add(input){const root=await rootPath(input.root);return this.mutate(async()=>{if(this.projects.some(p=>p.root.toLowerCase()===root.toLowerCase()))throw fail(409,'项目已登记');const project={id:id(),name:String(input.name||(path.basename(root).toLowerCase()==='project'?path.basename(path.dirname(root)):path.basename(root))).slice(0,100),root,services:[],createdAt:new Date().toISOString()};this.projects.push(project);try{await this.save()}catch(e){this.projects.splice(this.projects.indexOf(project),1);throw e}return project})}
- async addService(projectId,input){const cwd=await rootPath(input.cwd||this.projects.find(x=>x.id===projectId)?.root||'');return this.mutate(async()=>{const p=this.projects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');const rel=path.relative(p.root,cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw fail(400,'服务工作目录必须位于项目根目录内');if(typeof input.executable!=='string'||!input.executable.trim()||/[\r\n\0]/.test(input.executable))throw fail(400,'可执行文件无效');if(!Array.isArray(input.args)||input.args.some(a=>typeof a!=='string'||a.length>4096)||input.args.length>64)throw fail(400,'参数无效');const s={id:id(),name:String(input.name||input.executable).slice(0,100),cwd,executable:input.executable,args:input.args,port:Number.isInteger(input.port)&&input.port>0&&input.port<65536?input.port:null,createdAt:new Date().toISOString()};p.services.push(s);try{await this.save()}catch(e){p.services.splice(p.services.indexOf(s),1);throw e}return s})}
+ async addService(projectId,input){const cwd=await rootPath(input.cwd||this.projects.find(x=>x.id===projectId)?.root||'');return this.mutate(async()=>{const p=this.projects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');const rel=path.relative(p.root,cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw fail(400,'服务工作目录必须位于项目根目录内');if(typeof input.executable!=='string'||!input.executable.trim()||/[\r\n\0]/.test(input.executable))throw fail(400,'可执行文件无效');if(!Array.isArray(input.args)||input.args.some(a=>typeof a!=='string'||a.length>4096)||input.args.length>64)throw fail(400,'参数无效');if(p.services.some(s=>s.cwd.toLowerCase()===cwd.toLowerCase()&&s.executable.toLowerCase()===input.executable.toLowerCase()&&JSON.stringify(s.args)===JSON.stringify(input.args)))throw fail(409,'相同启动入口已登记');const s={id:id(),name:String(input.name||input.executable).slice(0,100),cwd,executable:input.executable,args:input.args,port:Number.isInteger(input.port)&&input.port>0&&input.port<65536?input.port:null,createdAt:new Date().toISOString()};p.services.push(s);try{await this.save()}catch(e){p.services.splice(p.services.indexOf(s),1);throw e}return s})}
  async renameProject(projectId,name){
   if(typeof name!=='string'||!name.trim()||name.length>100)throw fail(400,'项目名称无效');
   return this.mutate(async()=>{const p=this.projects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');const before=p.name;p.name=name.trim();try{await this.save()}catch(e){p.name=before;throw e}return p});
@@ -116,7 +116,21 @@ export class Registry {
 export function childEnvironment(source=process.env){
  const allow=['SystemRoot','WINDIR','ComSpec','PATH','PATHEXT','TEMP','TMP','USERPROFILE','HOMEDRIVE','HOMEPATH','APPDATA','LOCALAPPDATA','PROGRAMFILES','PROGRAMFILES(X86)','PROGRAMW6432','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS','LANG','LC_ALL'];
  const env={};for(const key of allow){const actual=Object.keys(source).find(k=>k.toUpperCase()===key.toUpperCase());if(actual&&typeof source[actual]==='string')env[actual]=source[actual]}
+ const pathKey=Object.keys(env).find(k=>k.toUpperCase()==='PATH')||'PATH';
+ env[pathKey]=[path.dirname(process.execPath),env[pathKey]||''].filter(Boolean).join(path.delimiter);
  return env;
+}
+export function launchCommand(service,platform=process.platform){
+ const {executable,args}=service;
+ if(platform!=='win32')return {executable,args,windowsVerbatimArguments:false};
+ const cmd=/^(?:cmd|cmd\.exe)$/i.test(path.win32.basename(executable));
+ if(cmd&&args.length>=3&&args[0].toLowerCase()==='/d'&&args[1].toLowerCase()==='/c'){
+  const tokens=args.slice(2);
+  if(tokens.some(t=>/["%!?&|<>^\r\n\0]/.test(t)))throw fail(400,'批处理参数包含不支持的特殊字符，请使用明确的启动脚本');
+  const command=tokens.map(t=>'"'+t+'"').join(' ');
+  return {executable:process.env.ComSpec||executable,args:['/d','/s','/c','"'+command+'"'],windowsVerbatimArguments:true};
+ }
+ return {executable,args,windowsVerbatimArguments:false};
 }
 export class Runner {
  constructor(){this.live=new Map();this.history=new Map();this.subscribers=new Set();this.pending=new Set();this.stopping=new Set();this.restarting=new Set()}
@@ -124,7 +138,7 @@ export class Runner {
  state(s){const p=this.live.get(s.id);return p?{state:p.state,pid:p.child.pid,startedAt:p.startedAt,exitCode:p.exitCode,detectedPort:p.detectedPort,lastError:p.lastError}:this.history.get(s.id)||{state:'unknown',reason:'当前管理器实例没有该服务的进程句柄'}}
  logs(s){return this.live.get(s.id)?.lines||this.history.get(s.id)?.lines||[]}
  async start(s,{internalRestart=false}={}){if((this.restarting.has(s.id)&&!internalRestart)||this.pending.has(s.id)||this.stopping.has(s.id)||this.live.has(s.id))throw fail(409,'服务已启动或正在操作');this.pending.add(s.id);try{if(s.port&&await portBusy(s.port))throw fail(409,'端口已被占用，禁止误杀外部服务');
- const child=spawn(s.executable,s.args,{cwd:s.cwd,env:childEnvironment(),windowsHide:true,shell:false,stdio:['ignore','pipe','pipe'],detached:false});const item={child,state:'starting',startedAt:new Date().toISOString(),lines:[],exitCode:null,detectedPort:null,lastError:null};this.live.set(s.id,item);
+ const command=launchCommand(s);const child=spawn(command.executable,command.args,{cwd:s.cwd,env:childEnvironment(),windowsVerbatimArguments:command.windowsVerbatimArguments,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe'],detached:false});const item={child,state:'starting',startedAt:new Date().toISOString(),lines:[],exitCode:null,detectedPort:null,lastError:null};this.live.set(s.id,item);
  // Buffer stdout/stderr separately: credentials may be split across stream chunks.
  const buffers={stdout:'',stderr:'',error:''};
  const record=(kind,text)=>{
