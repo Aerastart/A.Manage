@@ -117,7 +117,7 @@ export class Registry {
   return this.mutate(async()=>{const p=this.projects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');const before=p.name;p.name=name.trim();try{await this.save()}catch(e){p.name=before;throw e}return p});
  }
  async removeProject(projectId,check=()=>{}){
-  return this.mutate(async()=>{const index=this.projects.findIndex(x=>x.id===projectId);if(index<0)throw fail(404,'项目不存在');const p=this.projects[index];check(p);this.projects.splice(index,1);try{await this.save()}catch(e){this.projects.splice(index,0,p);throw e}return {removed:true,id:projectId}});
+  return this.mutate(async()=>{const index=this.projects.findIndex(x=>x.id===projectId);if(index<0)throw fail(404,'项目不存在');const p=this.projects[index];check(p);const oldGroups=this.groups;const removed=new Set(p.services.map(s=>s.id));this.groups=this.groups.map(g=>({...g,services:g.services.filter(id=>!removed.has(id))}));this.projects.splice(index,1);try{await this.save()}catch(e){this.projects.splice(index,0,p);this.groups=oldGroups;throw e}return {removed:true,id:projectId}});
  }
  async updateService(serviceId,input){
   return this.mutate(async()=>{
@@ -133,7 +133,7 @@ export class Registry {
   });
  }
  async removeService(serviceId){
-  return this.mutate(async()=>{const {project,service}=this.find(serviceId);const index=project.services.indexOf(service);project.services.splice(index,1);try{await this.save()}catch(e){project.services.splice(index,0,service);throw e}return {removed:true,id:serviceId}});
+  return this.mutate(async()=>{const {project,service}=this.find(serviceId);const index=project.services.indexOf(service);const oldGroups=this.groups;this.groups=this.groups.map(g=>({...g,services:g.services.filter(id=>id!==serviceId)}));project.services.splice(index,1);try{await this.save()}catch(e){project.services.splice(index,0,service);this.groups=oldGroups;throw e}return {removed:true,id:serviceId}});
  }
  find(serviceId){for(const p of this.projects){const service=p.services.find(x=>x.id===serviceId);if(service)return {project:p,service}}throw fail(404,'服务不存在')}
 }
@@ -237,7 +237,7 @@ export class Runner {
    if(this.live.get(s.id)===item)this.emit({type:'state',serviceId:s.id,state:'stopping'});
    await this.waitForClose(s.id,item);
    return {state:'stopped'};
-  }catch(e){if(this.live.get(s.id)===item&&!item.child.killed){item.state='running';this.stopping.delete(s.id)}throw e}
+  }catch(e){if(this.live.get(s.id)===item){item.state=item.child.killed?'unknown':'running';item.lastError=e.message;this.emit({type:'state',serviceId:s.id,state:item.state})}throw e}finally{this.stopping.delete(s.id)}
  }
  async restart(s){
   if(this.restarting.has(s.id)||this.pending.has(s.id)||this.stopping.has(s.id))throw fail(409,'服务正在操作');
@@ -259,7 +259,7 @@ async function listenerOwners(port){
  const owners=new Set();for(const line of stdout.split(/\r?\n/)){const fields=line.trim().split(/\s+/);if(fields[0]!=='TCP'||fields.length!==5||!['0.0.0.0:'+port,'127.0.0.1:'+port].includes(fields[1])||fields[2]!=='0.0.0.0:0')continue;const pid=Number(fields[4]);if(Number.isInteger(pid)&&pid>0)owners.add(pid)}return owners;
  }catch{return null}
 }
-function probeHttp(port){return new Promise(resolve=>{const req=http.request({host:'127.0.0.1',port,path:'/',method:'HEAD',timeout:1500},res=>{res.resume();resolve(true)});req.on('error',()=>resolve(false));req.on('timeout',()=>{req.destroy();resolve(false)});req.end()})}
+function probeHttp(port){return new Promise(resolve=>{const req=http.request({host:'127.0.0.1',port,path:'/',method:'HEAD',timeout:1500},res=>{res.resume();resolve(res.statusCode>=200&&res.statusCode<400)});req.on('error',()=>resolve(false));req.on('timeout',()=>{req.destroy();resolve(false)});req.end()})}
 export async function checkService(service,runner){
  const state=runner.state(service);const number=service.port||state.detectedPort||null;
  const reachable=number&&state.state==='running'?await portBusy(number):null;
