@@ -21,7 +21,8 @@ const operations=new Map();const inFlight=new Map();
 const accessKey=process.env.A_MANAGE_ACCESS_KEY||crypto.randomBytes(32).toString('hex');
 if(!/^[0-9a-f]{64}$/.test(accessKey))throw Error('A_MANAGE_ACCESS_KEY 必须是 32 字节随机十六进制');
 const sessions=new Map();
-const equalSecret=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===b.length&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));
+
+const equalSecret=(a,b)=>typeof a==='string'&&typeof b==='string'&&/^[0-9a-f]{64}$/.test(a)&&/^[0-9a-f]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const sessionOK=req=>{
  const cookie=String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('am_session='));
  const token=cookie?.slice('am_session='.length);
@@ -38,7 +39,7 @@ let snapshot=null;const invalidate=()=>{snapshot=null};const projectsSnapshot=()
 runner.subscribers.add(e=>{if(e.type==='state'||e.type==='port')invalidate()});
 const json=(res,status,obj)=>{res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(JSON.stringify(obj))};
 const read=async req=>{let s='';for await(const b of req){s+=b;if(s.length>64*1024)throw fail(413,'请求过大')}try{return JSON.parse(s||'{}')}catch{throw fail(400,'JSON 格式错误')}};
-const originOK=req=>{const origin=req.headers.origin;if(!origin)return true;try{const u=new URL(origin);return u.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(u.hostname)&&u.port===String(port)}catch{return false}};
+const originOK=req=>{const origin=req.headers.origin;if(!origin)return true;try{const u=new URL(origin);return u.origin==='http://'+req.headers.host&&u.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(u.hostname)&&u.port===String(port)}catch{return false}};
 const route=async(req,res)=>{
  const authority=String(req.headers.host||'');if(!['127.0.0.1:'+port,'localhost:'+port,'[::1]:'+port].includes(authority))throw fail(403,'只允许本机地址访问');
  const u=new URL(req.url,'http://localhost');const url=u.pathname;const method=req.method;
