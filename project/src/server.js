@@ -44,8 +44,6 @@ const route=async(req,res)=>{
  const authority=String(req.headers.host||'');if(!['127.0.0.1:'+port,'localhost:'+port,'[::1]:'+port].includes(authority))throw fail(403,'只允许本机地址访问');
  const u=new URL(req.url,'http://localhost');const url=u.pathname;const method=req.method;
  if(url==='/healthz'&&method==='GET'){
-  const proof=process.env.A_MANAGE_LAUNCH_PROOF;
-  if(proof&&req.headers['x-a-manage-launch-check']===proof)res.setHeader('x-a-manage-launch-proof',proof);
   return json(res,200,{status:'ok',version:'0.1.0'});
  }
  if(url.startsWith('/api/')){
@@ -99,7 +97,7 @@ const route=async(req,res)=>{
  const job={action:b.action,promise:(async()=>{const result={operationId:crypto.randomUUID(),serviceId:m[1],action:b.action,result:await runner[b.action](service)};operations.set(scope,result);if(operations.size>5000)operations.delete(operations.keys().next().value);return result})()};
  inFlight.set(scope,job);
  try{return json(res,202,await job.promise)}finally{inFlight.delete(scope)}}
- if(url==='/api/v1/events'&&method==='GET'){res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache, no-transform','connection':'keep-alive'});res.write(': connected\n\n');const cb=e=>res.write('data: '+JSON.stringify(e)+'\n\n');runner.subscribers.add(cb);const timer=setInterval(()=>res.write(': heartbeat\n\n'),15000);req.on('close',()=>{clearInterval(timer);runner.subscribers.delete(cb)});return}
+ if(url==='/api/v1/events'&&method==='GET'){res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache, no-transform','connection':'keep-alive'});res.write(': connected\n\n');const cb=e=>{if(!sessionOK(req)){res.end();return}res.write('data: '+JSON.stringify(e)+'\n\n')};runner.subscribers.add(cb);const timer=setInterval(()=>{if(!sessionOK(req)){res.end();return}res.write(': heartbeat\n\n')},15000);res.on('close',()=>{clearInterval(timer);runner.subscribers.delete(cb)});return}
  throw fail(404,'接口不存在')}
  if(method!=='GET')throw fail(405,'不支持的方法');
  const file=url==='/'?'index.html':url.slice(1);if(!['index.html','app.js','style.css'].includes(file))throw fail(404,'资源不存在');
@@ -107,6 +105,7 @@ const route=async(req,res)=>{
 };
 const server=http.createServer((req,res)=>{route(req,res).catch(e=>{if(!res.headersSent)json(res,e.status||500,{error:sanitize(e.message||'内部错误')});else res.end()})});
 server.listen(port,host,()=>{
+ if(process.connected)process.send({type:'am-ready',port});
  console.log('A.Manage Web: http://'+host+':'+port);
  if(!process.env.A_MANAGE_ACCESS_KEY)console.log('直接启动访问地址（请勿转发）：http://'+host+':'+port+'/#access='+accessKey);
  console.log('运行数据目录：'+data);
