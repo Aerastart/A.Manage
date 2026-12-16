@@ -127,11 +127,13 @@ export function launchCommand(service,platform=process.platform){
  const {executable,args}=service;
  if(platform!=='win32')return {executable,args,windowsVerbatimArguments:false};
  const cmd=/^(?:cmd|cmd\.exe)$/i.test(path.win32.basename(executable));
- if(cmd&&args.length>=3&&args[0].toLowerCase()==='/d'&&args[1].toLowerCase()==='/c'){
-  const tokens=args.slice(2);
+ const batch=/\.(cmd|bat)$/i.test(executable);
+ const wrapped=cmd&&args.length>=3&&args[0].toLowerCase()==='/d'&&args[1].toLowerCase()==='/c';
+ if(batch||wrapped){
+  const tokens=batch?[executable,...args]:args.slice(2);
   if(tokens.some(t=>/["%!?&|<>^\r\n\0]/.test(t)))throw fail(400,'批处理参数包含不支持的特殊字符，请使用明确的启动脚本');
   const command=tokens.map(t=>'"'+t+'"').join(' ');
-  return {executable:process.env.ComSpec||executable,args:['/d','/s','/c','"'+command+'"'],windowsVerbatimArguments:true};
+  return {executable:process.env.ComSpec||'cmd.exe',args:['/d','/s','/c','"'+command+'"'],windowsVerbatimArguments:true};
  }
  return {executable,args,windowsVerbatimArguments:false};
 }
