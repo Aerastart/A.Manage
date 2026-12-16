@@ -69,6 +69,16 @@ export async function suggestServices(root,{maxEntries=1800,maxDepth=6}={}){
   }
   if(names.has('go.mod')&&names.has('main.go'))add({name:path.basename(dir)+' · Go',cwd:dir,executable:'go',args:['run','.'],source:relative('main.go'),reason:'检测到 Go main.go 候选',port:null});
  }
+ for(const s of suggestions){
+  const source=s.source.toLowerCase(), key=s.args.at(-1);
+  const native=/\.(cmd|bat|exe)$/i.test(source);
+  const named=native&&/(启动|start|launch|server)/i.test(path.basename(source));
+  const desktop=source.endsWith('package.json')&&['dev:tauri','start:desktop','desktop'].includes(key);
+  const primary=source.endsWith('package.json')&&key==='start';
+  s.priority=named?90:desktop?80:primary?70:source.endsWith('package.json')&&['dev','serve'].includes(key)?50:20;
+  s.classification=s.priority>=70?'preferred-candidate':'secondary-candidate';
+ }
+ suggestions.sort((a,b)=>b.priority-a.priority||a.source.localeCompare(b.source));
  return {suggestions,scanned,truncated,warning:'目录只读取一次并共享条目预算；仅扫描文件名与受限 package.json 清单，不执行脚本；所有候选均未验证，启动前必须人工确认。'};
 }
 export class Registry {
@@ -76,7 +86,7 @@ export class Registry {
  mutate(fn){const task=this.writeQueue.then(fn);this.writeQueue=task.catch(()=>{});return task}
  async load(){try{const j=JSON.parse(await fs.readFile(this.file,'utf8'));this.projects=Array.isArray(j.projects)?j.projects:[]}catch(e){if(e.code!=='ENOENT')throw e}}
  async save(){await fs.mkdir(path.dirname(this.file),{recursive:true});const temp=this.file+'.'+process.pid+'.'+crypto.randomUUID()+'.tmp';try{await fs.writeFile(temp,JSON.stringify({schema:1,projects:this.projects},null,2),{mode:0o600});await fs.rename(temp,this.file)}catch(e){await fs.rm(temp,{force:true}).catch(()=>{});throw e}}
- async add(input){const root=await rootPath(input.root);return this.mutate(async()=>{if(this.projects.some(p=>p.root.toLowerCase()===root.toLowerCase()))throw fail(409,'项目已登记');const project={id:id(),name:String(input.name||path.basename(root)).slice(0,100),root,services:[],createdAt:new Date().toISOString()};this.projects.push(project);try{await this.save()}catch(e){this.projects.splice(this.projects.indexOf(project),1);throw e}return project})}
+ async add(input){const root=await rootPath(input.root);return this.mutate(async()=>{if(this.projects.some(p=>p.root.toLowerCase()===root.toLowerCase()))throw fail(409,'项目已登记');const project={id:id(),name:String(input.name||(path.basename(root).toLowerCase()==='project'?path.basename(path.dirname(root)):path.basename(root))).slice(0,100),root,services:[],createdAt:new Date().toISOString()};this.projects.push(project);try{await this.save()}catch(e){this.projects.splice(this.projects.indexOf(project),1);throw e}return project})}
  async addService(projectId,input){const cwd=await rootPath(input.cwd||this.projects.find(x=>x.id===projectId)?.root||'');return this.mutate(async()=>{const p=this.projects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');const rel=path.relative(p.root,cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw fail(400,'服务工作目录必须位于项目根目录内');if(typeof input.executable!=='string'||!input.executable.trim()||/[\r\n\0]/.test(input.executable))throw fail(400,'可执行文件无效');if(!Array.isArray(input.args)||input.args.some(a=>typeof a!=='string'||a.length>4096)||input.args.length>64)throw fail(400,'参数无效');const s={id:id(),name:String(input.name||input.executable).slice(0,100),cwd,executable:input.executable,args:input.args,port:Number.isInteger(input.port)&&input.port>0&&input.port<65536?input.port:null,createdAt:new Date().toISOString()};p.services.push(s);try{await this.save()}catch(e){p.services.splice(p.services.indexOf(s),1);throw e}return s})}
  async renameProject(projectId,name){
   if(typeof name!=='string'||!name.trim()||name.length>100)throw fail(400,'项目名称无效');
