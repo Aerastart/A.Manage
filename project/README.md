@@ -39,12 +39,12 @@
 - **仅限本机单用户使用**，默认监听 `127.0.0.1:4178`；未做公网暴露、多用户 RBAC、远程执行、完整 SAST、容器编排或安全审计。
 - 进程仅在当前 A.Manage 实例内持有句柄；应用重启后状态为 unknown，不接管旧进程。Windows 上 `SIGTERM`/子进程树行为仍须真实环境验证，当前不得声称已保证停止整个进程树。
 - 当前启动参数 UI 以空格拆分，含空格参数需后续增强为结构化编辑；API 已支持 JSON 字符串数组。
-- 本机免口令打开控制台；API 限制回环 Host/Origin，写操作要求确认标头。共享电脑上的其他本机程序仍可能访问控制接口，商用或远程场景必须另做鉴权。
+- 本机通过启动凭证建立 Cookie 会话，无需手工输入密码；API 校验会话、Host/Origin，写操作要求确认标头。
 - JSON 文件配置不是最终商用持久化方案；后续需数据库迁移、权限隔离、审计持久化、服务代理与打包签名。
 - 封装目前具备版本化工程和 Node 启动入口，**尚未交付独立 EXE/安装包**；此项仍是第一阶段待完成任务。
 
 ## Windows 快速启动入口（本轮新增，待实机验收）
-- 在仓库 `project/` 目录双击 `启动 A.Manage.cmd`：使用已核验的 `E:\\AI\\Environment\\NodeJS22\\node.exe` 与本项目专属数据目录，启动本机服务；健康接口返回 200 后调用 Windows Explorer 打开默认浏览器。
+- 在仓库 `project/` 目录双击 `启动 A.Manage.cmd`：使用已核验的 `E:\\AI\\Environment\\NodeJS22\\node.exe` 与本项目专属数据目录，启动本机服务；父子 IPC 确认就绪后调用默认浏览器，并在本机控制台提供完整授权地址。
 - 浏览器打开前不会自动扫描项目、检查端口或读取数据库；服务仍使用本机 `127.0.0.1:4178` 。
 - 也可执行 `npm run launch`。该入口依赖本机已安装的 Node.js，**不是独立 EXE 或安装包**；第 09 项仍为开发中，不能算完成。
 - 启动前会检测本机端口是否已被占用；如被占用则明确报错并退出，**不会打开可能属于其他进程的 Web 页面**。等待健康就绪超时则终止本次启动的服务。
@@ -60,11 +60,11 @@ node --check .\src\server.js
 node --check .\src\core.js
 node --check .\web\app.js
 node --test .\tests\core.test.js
-node .\src\server.js
+node .\src\launcher.js
 Write-Output '执行报告：请记录 Node 版本、命令退出码、Web 地址、测试结果和错误。'
 ```
 
-浏览器打开 `http://127.0.0.1:4178`，无需口令进入；点击“浏览文件夹…”选择真实项目目录，点击“自动识别启动服务”并确认导入建议；仅无法识别时使用高级配置。**启动操作会执行用户配置的真实命令**，请仅登记可信项目及确认过的命令。
+通过启动器自动打开浏览器；如自动打开失败，在本机浏览器粘贴启动器显示的完整授权地址（勿分享）。普通根地址不能建立新会话；点击“浏览文件夹…”选择真实项目目录，点击“自动识别启动服务”并确认导入建议；仅无法识别时使用高级配置。**启动操作会执行用户配置的真实命令**，请仅登记可信项目及确认过的命令。
 
 ## 规划接口
 `GET /healthz`、`POST /api/v1/pick-directory`、`POST /api/v1/pick-executable`、`GET/POST /api/v1/projects`、`GET /api/v1/projects/:id/suggestions`、`POST /api/v1/projects/:id/services`、`POST /api/v1/projects/:id/scan`、`GET /api/v1/services/:id/check`、`GET /api/v1/services/:id/logs`、`POST /api/v1/services/:id/operations`、`GET /api/v1/events`。API 仅限回环访问；变更操作必须提供 `x-am-action: confirmed`，操作 API 另需 `Idempotency-Key`。
