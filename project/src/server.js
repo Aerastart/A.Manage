@@ -15,6 +15,22 @@ const version=JSON.parse(await fs.readFile(path.resolve(here,'../package.json'),
 const runner=new Runner();
 const execFileAsync=promisify(execFile);
 let pickerBusy=false;
+async function pickPath(directory){
+ if(process.platform!=='win32')throw fail(501,'路径选择目前仅支持 Windows');
+ if(pickerBusy)throw fail(409,'已有选择窗口，请先完成或取消');
+ pickerBusy=true;
+ try{
+ const common="Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); $owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.Opacity = 0; $owner.Show(); ";
+ const body=directory?" $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = '选择已有项目文件夹（仅登记，不修改目录）'; $dialog.ShowNewFolderButton = $false; if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.SelectedPath) }":" $dialog = New-Object System.Windows.Forms.OpenFileDialog; $dialog.Title = '选择已有启动程序或脚本'; $dialog.Filter = '启动文件 (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|所有文件 (*.*)|*.*'; $dialog.CheckFileExists = $true; if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.FileName) }";
+ const script=common+'try {'+body+' } finally { $dialog.Dispose(); $owner.Dispose() }';
+ const {stdout}=await execFileAsync('powershell.exe',['-NoProfile','-STA','-Command',script],{windowsHide:false,encoding:'utf8',timeout:120000,maxBuffer:16384});
+ const selected=stdout.trim();if(!selected)return {cancelled:true};
+ const resolved=await fs.realpath(selected);const stat=await fs.stat(resolved);
+ if(directory?!stat.isDirectory():!stat.isFile())throw fail(400,'所选路径类型无效');
+ return directory?{cancelled:false,root:resolved}:{cancelled:false,file:resolved};
+ }catch(e){if(e.killed||e.signal==='SIGTERM')throw fail(408,'路径选择超时，请重试');throw fail(e.status||500,'无法选择路径：'+sanitize(e.message))}finally{pickerBusy=false}
+}
+
 const host=process.env.A_MANAGE_HOST||'127.0.0.1';const port=Number(process.env.A_MANAGE_PORT||4178);
 if(host!=='127.0.0.1'&&host!=='::1')throw new Error('首期仅允许回环地址监听，远程访问需要单独安全设计');
 const operations=new Map();const inFlight=new Map();const serviceLocks=new Set();
@@ -36,27 +52,8 @@ const route=async(req,res)=>{
  if(url.startsWith('/api/')){
  if(!originOK(req))throw fail(403,'Origin 不允许');
  if(method!=='GET'&&(req.headers.origin===undefined||req.headers['x-am-action']!=='confirmed'))throw fail(403,'操作需要同源浏览器明确确认');
- if(url==='/api/v1/pick-directory'&&method==='POST'){
-  if(process.platform!=='win32')throw fail(501,'目录选择目前仅支持 Windows');
-  if(pickerBusy)throw fail(409,'已有目录选择窗口，请先完成或取消');
-  pickerBusy=true;
-  try{
-   const script="Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); $owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.Opacity = 0; $owner.Show(); try { $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = '选择已有项目文件夹（仅登记，不修改目录）'; $dialog.ShowNewFolderButton = $false; if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.SelectedPath) } } finally { $dialog.Dispose(); $owner.Dispose() }";
-   const {stdout}=await execFileAsync('powershell.exe',['-NoProfile','-STA','-Command',script],{windowsHide:false,encoding:'utf8',timeout:120000,maxBuffer:16384});
-   const selected=stdout.trim();if(!selected)return json(res,200,{cancelled:true});
-   const root=await fs.realpath(selected);if(!(await fs.stat(root)).isDirectory())throw fail(400,'所选路径不是目录');
-   return json(res,200,{cancelled:false,root});
-  }catch(e){if(e.killed||e.signal==='SIGTERM')throw fail(408,'目录选择超时，请重试');throw fail(e.status||500,'无法打开目录选择窗口：'+sanitize(e.message))}finally{pickerBusy=false}
- }
- if(url==='/api/v1/pick-executable'&&method==='POST'){
-  if(process.platform!=='win32')throw fail(501,'文件选择目前仅支持 Windows');
-  if(pickerBusy)throw fail(409,'已有选择窗口，请先完成或取消');
-  pickerBusy=true;
-  try{
-   const script="Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); $owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.Opacity = 0; $owner.Show(); try { $dialog = New-Object System.Windows.Forms.OpenFileDialog; $dialog.Title = '选择已有启动程序或脚本'; $dialog.Filter = '启动文件 (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|所有文件 (*.*)|*.*'; $dialog.CheckFileExists = $true; if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.FileName) } } finally { $dialog.Dispose(); $owner.Dispose() }";
-   const {stdout}=await execFileAsync('powershell.exe',['-NoProfile','-STA','-Command',script],{windowsHide:false,encoding:'utf8',timeout:120000,maxBuffer:16384});
-   return json(res,200,stdout.trim()?{cancelled:false,file:stdout.trim()}:{cancelled:true});
-  }catch(e){throw fail(500,'无法选择文件：'+sanitize(e.message))}finally{pickerBusy=false}
+ if((url==='/api/v1/pick-directory'||url==='/api/v1/pick-executable')&&method==='POST'){
+ const directory=url.endsWith('directory');return json(res,200,await pickPath(directory));
  }
  if(url==='/api/v1/workspace'&&method==='GET')return json(res,200,{categories:registry.categories,groups:registry.groups});
  if(url==='/api/v1/workspace'&&method==='PUT'){const result=await registry.updateWorkspace(await read(req));invalidate();return json(res,200,result)}
