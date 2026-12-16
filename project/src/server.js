@@ -29,7 +29,7 @@ const route=async(req,res)=>{
  const authority=String(req.headers.host||'');if(!['127.0.0.1:'+port,'localhost:'+port,'[::1]:'+port].includes(authority))throw fail(403,'只允许本机地址访问');
  const u=new URL(req.url,'http://localhost');const url=u.pathname;const method=req.method;
  if(url==='/healthz'&&method==='GET'){
-  return json(res,200,{status:'ok',version:'0.1.0'});
+  return json(res,200,{status:'ok',application:'A.Manage',mode:'local-development',version:'0.1.0'});
  }
  if(url.startsWith('/api/')){
  if(!originOK(req))throw fail(403,'Origin 不允许');
