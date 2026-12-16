@@ -10,7 +10,7 @@ const here=path.dirname(fileURLToPath(import.meta.url));
 const web=path.resolve(here,'../web');
 const data=process.env.A_MANAGE_DATA_DIR||path.resolve(here,'../../../..','AI','data','Projects','A.Manage');
 if(!process.env.A_MANAGE_DATA_DIR)throw new Error('请先设置 A_MANAGE_DATA_DIR 为本项目专属数据目录');
-const registry=new Registry(path.join(data,'registry.json'));await registry.load();
+const registry=new Registry(path.join(data,'registry.json'));try{await registry.load()}catch(e){throw new Error('启动阶段：读取项目登记失败：'+e.message,{cause:e})}
 const runner=new Runner();
 const execFileAsync=promisify(execFile);
 let pickerBusy=false;
@@ -19,7 +19,7 @@ if(host!=='127.0.0.1'&&host!=='::1')throw new Error('首期仅允许回环地址
 const operations=new Map();const inFlight=new Map();const serviceLocks=new Set();
 async function locked(id,fn){if(serviceLocks.has(id))throw fail(409,'服务正在操作');serviceLocks.add(id);try{return await fn()}finally{serviceLocks.delete(id)}}
 // Static assets are immutable during one server run: avoid filesystem reads on each page navigation.
-const staticAssets=new Map();for(const name of ['index.html','app.js','style.css'])staticAssets.set(name,await fs.readFile(path.join(web,name)));
+const staticAssets=new Map();for(const name of ['index.html','app.js','style.css']){try{staticAssets.set(name,await fs.readFile(path.join(web,name)))}catch(e){throw new Error('启动阶段：加载 Web 资源 '+name+' 失败：'+e.message,{cause:e})}}
 // The registry is loaded once; snapshots are materialized only after a change, not per request.
 let snapshot=null;const invalidate=()=>{snapshot=null};const projectsSnapshot=()=>snapshot??=registry.projects.map(p=>({...p,services:p.services.map(s=>({...s,runtime:runner.state(s)}))}));
 runner.subscribers.add(e=>{if(e.type==='state'||e.type==='port')invalidate()});
@@ -73,13 +73,14 @@ const route=async(req,res)=>{
  const job={action:b.action,promise:locked(m[1],async()=>{const {service}=registry.find(m[1]);const result={operationId:crypto.randomUUID(),serviceId:m[1],action:b.action,result:await runner[b.action](service)};operations.set(scope,result);if(operations.size>5000)operations.delete(operations.keys().next().value);return result})};
  inFlight.set(scope,job);
  try{return json(res,202,await job.promise)}finally{inFlight.delete(scope)}}
- if(url==='/api/v1/events'&&method==='GET'){res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache, no-transform','connection':'keep-alive'});res.write(': connected\n\n');const cb=e=>{res.write('data: '+JSON.stringify(e)+'\n\n')};runner.subscribers.add(cb);const timer=setInterval(()=>{res.write(': heartbeat\n\n')},15000);res.on('close',()=>{clearInterval(timer);runner.subscribers.delete(cb)});return}
+ if(url==='/api/v1/events'&&method==='GET'){res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache, no-transform','connection':'keep-alive'});res.write(': connected\n\n');const cb=e=>{if(!res.write('data: '+JSON.stringify(e)+'\n\n'))res.destroy()};runner.subscribers.add(cb);const timer=setInterval(()=>{if(!res.write(': heartbeat\n\n'))res.destroy()},15000);res.on('close',()=>{clearInterval(timer);runner.subscribers.delete(cb)});return}
  throw fail(404,'接口不存在')}
  if(method!=='GET')throw fail(405,'不支持的方法');
  const file=url==='/'?'index.html':url.slice(1);if(!['index.html','app.js','style.css'].includes(file))throw fail(404,'资源不存在');
- const content=staticAssets.get(file);res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8','x-content-type-options':'nosniff','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(content);
+ const content=staticAssets.get(file);res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(content);
 };
 const server=http.createServer((req,res)=>{route(req,res).catch(e=>{if(!res.headersSent)json(res,e.status||500,{error:sanitize(e.message||'内部错误')});else res.end()})});
+server.on('error',e=>{console.error('启动阶段：HTTP 监听失败：'+e.message);process.exitCode=1;if(process.connected)process.disconnect()});
 server.listen(port,host,()=>{
  if(process.connected)process.send({type:'am-ready',port});
  console.log('A.Manage Web: http://'+host+':'+port);
