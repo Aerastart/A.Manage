@@ -187,9 +187,15 @@ export class Runner {
   this.stopping.add(s.id);item.state='stopping';
   try{
    if(!item.child.kill('SIGTERM')&&this.live.get(s.id)===item)throw fail(409,'停止信号发送失败');
-   this.emit({type:'state',serviceId:s.id,state:'stopping'});
-   return {state:'stopping'};
-  }catch(e){if(this.live.get(s.id)===item)item.state='running';this.stopping.delete(s.id);throw e}
+   if(this.live.get(s.id)===item)this.emit({type:'state',serviceId:s.id,state:'stopping'});
+   if(this.live.get(s.id)===item)await new Promise((resolve,reject)=>{
+    const done=()=>{clearTimeout(timer);resolve()};
+    const timer=setTimeout(()=>{item.child.removeListener('close',done);reject(fail(409,'停止超时，进程尚未确认退出'))},10000);
+    item.child.once('close',done);
+    if(this.live.get(s.id)!==item){item.child.removeListener('close',done);done()}
+   });
+   return {state:'stopped'};
+  }catch(e){if(this.live.get(s.id)===item&&!item.child.killed){item.state='running';this.stopping.delete(s.id)}throw e}
  }
  async restart(s){
   if(this.restarting.has(s.id)||this.pending.has(s.id)||this.stopping.has(s.id))throw fail(409,'服务正在操作');
