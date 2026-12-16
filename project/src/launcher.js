@@ -1,8 +1,9 @@
-// Lightweight local launcher: refuse occupied ports; never attach to another process.
+// Local launcher: reuse a compatible A.Manage HTTP instance without taking ownership.
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import net from 'node:net';
+import http from 'node:http';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const host='127.0.0.1';
 const port=Number(process.env.A_MANAGE_PORT||4178);
@@ -15,10 +16,34 @@ const occupied=()=>new Promise(resolve=>{
  socket.once('error',()=>resolve(false));
  socket.once('timeout',()=>{socket.destroy();resolve(true)});
 });
-if(await occupied()){
- console.error('A.Manage 未启动：端口 '+port+' 已被占用。请关闭占用程序或设置 A_MANAGE_PORT。不会接管现有服务。');
- process.exit(1);
+function openBrowser(){
+ if(process.platform==='win32'){
+  const address=url;
+  const browser=spawn('powershell.exe',['-NoProfile','-NonInteractive','-Command',"Start-Process '"+address+"'"],{stdio:'ignore',windowsHide:true});
+  browser.once('error',e=>console.warn('浏览器未自动打开，请手动打开本机地址。('+e.message+')'));
+  browser.once('exit',code=>{if(code!==0)console.warn('默认浏览器打开失败，请使用本机地址。')});
+  console.log('本机访问地址：'+address);
+  browser.unref();
+ }else console.log('请在浏览器打开：'+url);
 }
+const existing=()=>new Promise(resolve=>{
+ const req=http.get(url+'healthz',{timeout:1500},res=>{
+  let body='';res.setEncoding('utf8');
+  res.on('data',chunk=>{body+=chunk;if(body.length>4096){req.destroy();resolve(false)}});
+  res.on('error',()=>resolve(false));
+  res.on('end',()=>{try{const info=JSON.parse(body);resolve(res.statusCode===200&&info.application==='A.Manage'&&info.mode==='local-development'&&info.status==='ok')}catch{resolve(false)}});
+ });
+ req.on('error',()=>resolve(false));req.on('timeout',()=>{req.destroy();resolve(false)});
+});
+if(await occupied()){
+ if(await existing()){
+  console.log('A.Manage 已运行，直接打开现有页面。');
+  openBrowser();
+ }else{
+  console.error('端口 '+port+' 已被占用，但未确认是当前 A.Manage 服务。请正常关闭原启动窗口后重试。不会结束其他进程。');
+  process.exitCode=1;
+ }
+}else{
 const child=spawn(process.execPath,[path.join(root,'server.js')],{cwd:path.dirname(root),stdio:['inherit','inherit','inherit','ipc'],windowsHide:false,env:{...process.env,A_MANAGE_HOST:host}});
 let closed=false;
 child.once('error',e=>{closed=true;console.error('A.Manage 启动失败:',e.message);process.exitCode=1});
@@ -33,16 +58,10 @@ const ready=await new Promise(resolve=>{
 if(child.connected)child.disconnect();
 if(ready&&!closed){
  console.log('A.Manage 已就绪：'+url);
- if(process.platform==='win32'){
-  const address=url;
-  const browser=spawn('powershell.exe',['-NoProfile','-NonInteractive','-Command',"Start-Process '"+address+"'"],{stdio:'ignore',windowsHide:true});
-  browser.once('error',e=>console.warn('浏览器未自动打开，请手动打开本机地址。('+e.message+')'));
-  browser.once('exit',code=>{if(code!==0)console.warn('默认浏览器打开失败，请使用本机地址。')});
-  console.log('本机访问地址：'+address);
-  browser.unref();
- }else console.log('请在浏览器打开：'+url);
+ openBrowser();
 }else if(!closed){
  console.error('等待 Web 就绪超时，已终止本次启动，避免后台遗留进程。');
  child.kill();
  process.exitCode=1;
+}
 }
