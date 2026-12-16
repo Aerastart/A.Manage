@@ -1,31 +1,19 @@
 const $=s=>document.querySelector(s);const el=(tag,text='',className='')=>{const x=document.createElement(tag);x.textContent=text;x.className=className;return x};
 const output=$('#output');let projectsCache=[];let refreshPending=null;let refreshSeq=0;let lastRefresh=0;const checks=new Map();const drafts=new Map();const notices=new Map();
-let authorized=false;let eventStream=null;
-function setAuthorized(value){authorized=value;for(const control of document.querySelectorAll('#projectForm input,#projectForm button,#refresh,#search'))control.disabled=!value;if(!value){eventStream?.close();eventStream=null;$('#projects').replaceChildren();$('#connection').textContent='未授权 · 请使用启动器重新打开';}}
-setAuthorized(false);
+let eventStream=null;
 const log=x=>{output.textContent=(typeof x==='string'?x:JSON.stringify(x,null,2))+'\n\n'+output.textContent.slice(0,14000)};
-async function api(url,method='GET',body){if(!authorized)throw Error('未授权：请从 A.Manage 启动器重新打开页面。当前页面已禁用操作。');const headers={};if(method!=='GET')headers['x-am-action']='confirmed';if(body)headers['content-type']='application/json';if(url.endsWith('/operations'))headers['idempotency-key']=crypto.randomUUID();const res=await fetch(url,{method,headers,body:body?JSON.stringify(body):undefined});const data=await res.json();if(res.status===401){setAuthorized(false);throw Error('会话已失效。请从 A.Manage 启动器重新打开页面')}if(!res.ok)throw Error(data.error||'请求失败');return data}
-const action=async fn=>{try{await fn()}catch(e){log('错误：'+e.message);if(!authorized)$('#connection').textContent='未授权 · 请使用启动器重新打开'}};
+async function api(url,method='GET',body){const headers={};if(method!=='GET')headers['x-am-action']='confirmed';if(body)headers['content-type']='application/json';if(url.endsWith('/operations'))headers['idempotency-key']=crypto.randomUUID();const res=await fetch(url,{method,headers,body:body?JSON.stringify(body):undefined});const data=await res.json();if(!res.ok)throw Error(data.error||'请求失败');return data}
+const action=async fn=>{try{await fn()}catch(e){log('错误：'+e.message);}};
 async function connect(){
- const fragment=new URLSearchParams(location.hash.replace(/^#/,''));
- const key=fragment.get('access');
- if(key){
-  const response=await fetch('/api/v1/session',{method:'POST',headers:{'x-am-bootstrap':key},credentials:'same-origin'});
-  if(!response.ok){setAuthorized(false);throw Error('启动授权失败，请从 A.Manage 启动器重新打开页面');}
-  history.replaceState(null,'',location.pathname+location.search);
- }
- const probe=await fetch('/api/v1/projects',{credentials:'same-origin'});
- if(!probe.ok){setAuthorized(false);throw Error('未授权：当前地址不包含有效会话。请通过启动器打开，不要直接刷新旧标签页')}
- setAuthorized(true);
- await refresh();
+ $('#connection').textContent='正在连接本机服务…';
  if(eventStream)eventStream.close();
  eventStream=new EventSource('/api/v1/events');
  eventStream.onmessage=e=>{const event=JSON.parse(e.data);log(event);if(event.type!=='log')scheduleRefresh()};
  eventStream.onerror=()=>{$('#connection').textContent='实时连接已断开，恢复中…'};
- eventStream.onopen=()=>{$('#connection').textContent='本机授权成功 · 实时连接正常';action(refresh)};
+ eventStream.onopen=()=>{$('#connection').textContent='本机服务已连接';action(refresh)};
+ await refresh();
 }
 action(connect);
-window.addEventListener('hashchange',()=>{if(location.hash.includes('access='))action(connect)});
 function scheduleRefresh(){if(refreshPending)return;refreshPending=setTimeout(()=>{refreshPending=null;action(refresh)},Math.max(250,1000-(Date.now()-lastRefresh)))}
 async function refresh(){const seq=++refreshSeq;const {projects}=await api('/api/v1/projects');if(seq!==refreshSeq)return;projectsCache=projects;lastRefresh=Date.now();render()}
 function render(){for(const card of document.querySelectorAll('#projects .project[data-project-id]')){const details=card.querySelector('details');const form=card.querySelector('form.add-service');if(form){const values=[...form.querySelectorAll('input')].map(x=>x.value);drafts.set(card.dataset.projectId,{values,open:details.open})}}const projects=projectsCache;$('#statProjects').textContent=projects.length;const services=projects.flatMap(p=>p.services);$('#statServices').textContent=services.length;$('#statRunning').textContent=services.filter(s=>s.runtime.state==='running').length;$('#statFailed').textContent=services.filter(s=>s.runtime.state==='failed').length;$('#projectCount').textContent=projects.length;const term=$('#search').value.trim().toLocaleLowerCase();const visible=projects.filter(p=>p.name.toLocaleLowerCase().includes(term)||p.root.toLocaleLowerCase().includes(term)||p.services.some(s=>s.name.toLocaleLowerCase().includes(term)));const root=$('#projects');const fragment=document.createDocumentFragment();if(!visible.length)fragment.append(el('div',projects.length?'没有匹配的项目。':'还没有项目。请先登记一个已有项目目录。','empty'));
