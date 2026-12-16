@@ -120,7 +120,7 @@ test('扫描入口仅使用单次目录条目预算，截断后不读超额候�
   for(let i=0;i<12;i++)await writeFile(path.join(d,'launch'+i+'.cmd'),'@echo off');
   const {suggestServices}=await import('../src/core.js');
   const r=await suggestServices(d,{maxEntries:3,maxDepth:1});
-  assert.equal(r.scanned,4);assert.equal(r.truncated,true);
+  assert.equal(r.scanned,3);assert.equal(r.truncated,true);
   assert.ok(r.suggestions.length<=3);
   assert.ok(r.suggestions.every(x=>['preferred-candidate','secondary-candidate'].includes(x.classification)));
  }finally{await rm(d,{recursive:true,force:true})}
@@ -188,3 +188,17 @@ test('project deregistration removes nested service records without deleting sou
 test('direct Windows batch entry matches scanned wrapper',async()=>{const {launchCommand}=await import('../src/core.js');for(const executable of ['npm.cmd','C:\\My Project\\启动.bat']){const args=['run','start'];assert.deepEqual(launchCommand({executable,args},'win32'),launchCommand({executable:'cmd.exe',args:['/d','/c',executable,...args]},'win32'))}});
 
 test('web render uses stored check result and delegates batch wrapping to backend',async()=>{const {readFile}=await import('node:fs/promises');const source=await readFile(new URL('../web/app.js',import.meta.url),'utf8');assert.match(source,/else if\(prior\.candidateUrl\)/);assert.doesNotMatch(source,/else if\(result\.candidateUrl\)/);assert.ok(!source.includes(String.raw`if(/\.(cmd|bat)$/i.test(executable))`))});
+
+
+test('删除服务及项目同步清理组合引用，写入失败恢复原引用',async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-group-'));
+ try{const r=new Registry(path.join(d,'registry.json'));const p=await r.add({root:d});const a=await r.addService(p.id,{executable:'node',args:['a']});const b=await r.addService(p.id,{executable:'node',args:['b']});
+ await r.updateWorkspace({categories:[],groups:[{name:'group',services:[a.id,b.id]}],assignments:[]});
+ const save=r.save;r.save=async()=>{throw Error('disk error')};await assert.rejects(r.removeService(a.id),/disk error/);assert.deepEqual(r.groups[0].services,[a.id,b.id]);r.save=save;
+ await r.removeService(a.id);assert.deepEqual(r.groups[0].services,[b.id]);await r.removeProject(p.id);const loaded=new Registry(r.file);await loaded.load();assert.deepEqual(loaded.groups[0].services,[]);
+ }finally{await rm(d,{recursive:true,force:true})}
+});
+
+test('停止超时释放操作锁但保留未知进程归属',async()=>{
+ const r=new Runner();const s={id:'stop-timeout',executable:'node.exe'};const child={pid:12345,exitCode:null,killed:false,kill(){this.killed=true;return true}};r.live.set(s.id,{child,state:'running'});r.waitForClose=async()=>{throw Error('timeout')};await assert.rejects(r.stop(s),/timeout/);assert.equal(r.stopping.has(s.id),false);assert.equal(r.state(s).state,'unknown');assert.equal(r.live.get(s.id).child,child);
+});
