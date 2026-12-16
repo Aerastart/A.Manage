@@ -11,34 +11,25 @@ export const id = () => crypto.randomUUID();
 export const sanitize = s => String(s).replace(/(bearer\s+)[^\s]+/ig,'$1[REDACTED]').replace(/((?:password|token|api[_-]?key|secret)\s*[=:]\s*)[^\s,;]+/ig,'$1[REDACTED]');
 export const fail = (status,message) => Object.assign(new Error(message),{status});
 export async function rootPath(p) { if(typeof p!=='string'||!path.isAbsolute(p)) throw fail(400,'必须提供绝对目录');const root=await fs.realpath(p).catch(()=>{throw fail(400,'目录不存在或不可访问')});if(!(await fs.stat(root)).isDirectory())throw fail(400,'不是目录');return root; }
-export async function inspect(root,{limit=1200,depth=4}={}) {
- const base=await rootPath(root); const found=[]; const hints=[];let count=0;let truncated=false;
- async function walk(dir,d){if(d>depth||count>=limit){truncated=true;return}let entries;try{entries=await fs.readdir(dir,{withFileTypes:true})}catch{return}
- for(const e of entries){if(count++>=limit){truncated=true;return}if(e.isSymbolicLink())continue;const rel=path.relative(base,path.join(dir,e.name)).replaceAll('\\','/');if(e.isDirectory()){if(!EXCLUDE.has(e.name.toLowerCase())&&!SECRET.test(e.name))await walk(path.join(dir,e.name),d+1);continue}
- if(!e.isFile()||SECRET.test(e.name))continue;
- if(['package.json','Cargo.toml','pyproject.toml','requirements.txt','go.mod','Dockerfile','compose.yaml','compose.yml','docker-compose.yml','docker-compose.yaml','.sln','.csproj'].some(x=>e.name===x||e.name.endsWith(x)&&x.startsWith('.'))){found.push(rel);if(e.name==='package.json'){try{const stat=await fs.stat(path.join(dir,e.name));if(stat.size>128*1024)continue;const j=JSON.parse(await fs.readFile(path.join(dir,e.name),'utf8'));hints.push({file:rel,name:String(j.name||''),scripts:Object.keys(j.scripts||{})})}catch{}}}
- }}
- await walk(base,0);return {root:base,files:found,hints,scanned:count,truncated,warning:'仅静态读取清单，不执行代码；此结果不是漏洞审计'};
+// Shared bounded directory inventory for both scan consumers.
+const inventories=new Map();
+async function inventory(root,limit,depth){
+ const base=await rootPath(root),key=JSON.stringify([base,limit,depth]);const old=inventories.get(key);if(old&&Date.now()-old.at<3000)return old.promise;
+ const promise=(async()=>{const dirs=[];let scanned=0,truncated=false;
+ async function walk(dir,d){if(d>depth||scanned>=limit){truncated=true;return}let entries;try{entries=await fs.readdir(dir,{withFileTypes:true})}catch{return}
+ const accepted=[];dirs.push({dir,entries:accepted});for(const entry of entries){if(scanned>=limit){truncated=true;break}scanned++;if(entry.isSymbolicLink()||SECRET.test(entry.name))continue;accepted.push(entry);if(entry.isDirectory()&&!EXCLUDE.has(entry.name.toLowerCase()))await walk(path.join(dir,entry.name),d+1)}}
+ await walk(base,0);return {base,dirs,scanned,truncated}})();
+ inventories.set(key,{at:Date.now(),promise});if(inventories.size>32)inventories.delete(inventories.keys().next().value);try{return await promise}catch(e){inventories.delete(key);throw e}
+}
+export async function inspect(root,{limit=1800,depth=6}={}){
+ const {base,dirs,scanned,truncated}=await inventory(root,limit,depth);const files=[],hints=[];
+ for(const {dir,entries} of dirs)for(const e of entries){if(!e.isFile())continue;const rel=path.relative(base,path.join(dir,e.name)).replaceAll('\\','/');if(!['package.json','Cargo.toml','pyproject.toml','requirements.txt','go.mod','Dockerfile','compose.yaml','compose.yml','docker-compose.yml','docker-compose.yaml','.sln','.csproj'].some(x=>e.name===x||x.startsWith('.')&&e.name.endsWith(x)))continue;files.push(rel);if(e.name==='package.json')try{const pkg=path.join(dir,e.name);if((await fs.stat(pkg)).size<=131072){const j=JSON.parse(await fs.readFile(pkg,'utf8'));hints.push({file:rel,name:String(j.name||''),scripts:Object.keys(j.scripts||{})})}}catch{}}
+ return {root:base,files,hints,scanned,truncated,warning:'仅静态读取清单，不执行代码；此结果不是漏洞审计'};
 }
 // Bounded read-only discovery; never execute a discovered script during scanning.
 export async function suggestServices(root,{maxEntries=1800,maxDepth=6}={}){
- const base=await rootPath(root),suggestions=[],seen=new Set(),dirs=[];
+ const {base,dirs,scanned,truncated}=await inventory(root,maxEntries,maxDepth),suggestions=[],seen=new Set();
  const add=s=>{const key=serviceCommandKey(s);if(!seen.has(key)&&suggestions.length<80){seen.add(key);suggestions.push({...s,id:crypto.randomUUID(),port:s.port||null,classification:'unverified-candidate',risk:'需人工核对用途与副作用，可能不是常驻服务'})}};
- let scanned=0,truncated=false;
- async function walk(dir,depth){
-  if(depth>maxDepth||scanned>=maxEntries){truncated=true;return}
-  let entries;
-  try{entries=await fs.readdir(dir,{withFileTypes:true})}catch{return}
-  // Reuse the first directory listing; never perform a second unbudgeted readdir.
-  const accepted=[];dirs.push({dir,entries:accepted});
-  for(const entry of entries){
-   if(++scanned>maxEntries){truncated=true;break}
-   accepted.push(entry);
-   if(entry.isSymbolicLink())continue;
-   if(entry.isDirectory()&&!EXCLUDE.has(entry.name.toLowerCase())&&!SECRET.test(entry.name))await walk(path.join(dir,entry.name),depth+1);
-  }
- }
- await walk(base,0);
  for(const {dir,entries} of dirs){
   const names=new Set(entries.filter(e=>e.isFile()&&!e.isSymbolicLink()).map(e=>e.name));
   const relative=file=>path.relative(base,path.join(dir,file)).replaceAll('\\','/');
@@ -89,8 +80,20 @@ export async function suggestServices(root,{maxEntries=1800,maxDepth=6}={}){
 export class Registry {
  constructor(file){this.file=file;this.projects=[];this.categories=[];this.groups=[];this.writeQueue=Promise.resolve()}
  mutate(fn){const task=this.writeQueue.then(fn);this.writeQueue=task.catch(()=>{});return task}
- async load(){try{const j=JSON.parse(await fs.readFile(this.file,'utf8'));if(j.schema!==1||!Array.isArray(j.projects)||j.projects.some(p=>!p||typeof p.id!=='string'||typeof p.name!=='string'||typeof p.root!=='string'||!Array.isArray(p.services)||p.services.some(s=>!s||typeof s.id!=='string'||typeof s.name!=='string'||typeof s.cwd!=='string'||typeof s.executable!=='string'||!Array.isArray(s.args)||s.args.some(a=>typeof a!=='string'))))throw Error('registry.json 结构无效，原文件保留，请恢复有效备份');this.projects=j.projects;this.categories=Array.isArray(j.categories)?j.categories:[];this.groups=Array.isArray(j.groups)?j.groups:[]}catch(e){if(e.code!=='ENOENT')throw e}}
- async save(){await fs.mkdir(path.dirname(this.file),{recursive:true});const temp=this.file+'.'+process.pid+'.'+crypto.randomUUID()+'.tmp';try{await fs.writeFile(temp,JSON.stringify({schema:1,projects:this.projects,categories:this.categories,groups:this.groups},null,2),{mode:0o600});await fs.rename(temp,this.file)}catch(e){await fs.rm(temp,{force:true}).catch(()=>{});throw e}}
+ async load(){
+ let raw;try{raw=await fs.readFile(this.file,'utf8')}catch(e){if(e.code==='ENOENT')return;throw e}
+ try{const j=JSON.parse(raw.replace(/^\uFEFF/,''));this.validate(j);this.projects=j.projects;this.categories=j.categories??[];this.groups=j.groups??[]}catch(e){throw Error('登记数据无法读取：'+e.message+'；原文件未修改，请核对并恢复有效数据',{cause:e})}
+ }
+ validate(j){
+ const valid=x=>typeof x==='string'&&x.trim().length>0;
+ if(!j||j.schema!==1||!Array.isArray(j.projects))throw Error('登记版本或项目列表无效');
+ const categories=j.categories??[],groups=j.groups??[],ids=new Set(),services=new Set(),roots=new Set();
+ if(!Array.isArray(categories)||categories.some(x=>!valid(x))||new Set(categories).size!==categories.length||!Array.isArray(groups))throw Error('分类或组合结构无效');
+ for(const p of j.projects){if(!p||!valid(p.id)||ids.has(p.id)||!valid(p.name)||!valid(p.root)||!path.isAbsolute(p.root)||!Array.isArray(p.services)||p.category!=null&&!categories.includes(p.category))throw Error('项目记录无效或重复');ids.add(p.id);const root=path.normalize(p.root).toLowerCase();if(roots.has(root))throw Error('项目目录重复');roots.add(root);
+ for(const s of p.services){if(!s||!valid(s.id)||services.has(s.id)||!valid(s.name)||!valid(s.cwd)||!path.isAbsolute(s.cwd)||!valid(s.executable)||/[\r\n\0]/.test(s.executable)||!Array.isArray(s.args)||s.args.length>64||s.args.some(a=>typeof a!=='string'||a.length>4096)||s.port!=null&&(!Number.isInteger(s.port)||s.port<1||s.port>65535))throw Error('服务记录无效或重复');const rel=path.relative(p.root,s.cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw Error('服务目录超出项目范围');services.add(s.id)}}
+ if(groups.some(g=>!g||!valid(g.name)||!Array.isArray(g.services)||g.services.some(id=>typeof id!=='string'))||new Set(groups.map(g=>g.name)).size!==groups.length)throw Error('组合记录无效');
+ }
+ async save(){this.validate({schema:1,projects:this.projects,categories:this.categories,groups:this.groups});await fs.mkdir(path.dirname(this.file),{recursive:true});const temp=this.file+'.'+process.pid+'.'+crypto.randomUUID()+'.tmp';try{await fs.writeFile(temp,JSON.stringify({schema:1,projects:this.projects,categories:this.categories,groups:this.groups},null,2),{mode:0o600});await fs.rename(temp,this.file)}catch(e){await fs.rm(temp,{force:true}).catch(()=>{});throw e}}
  async add(input){const root=await rootPath(input.root);return this.mutate(async()=>{if(this.projects.some(p=>p.root.toLowerCase()===root.toLowerCase()))throw fail(409,'项目已登记');const project={id:id(),name:String(input.name||(path.basename(root).toLowerCase()==='project'?path.basename(path.dirname(root)):path.basename(root))).slice(0,100),root,services:[],createdAt:new Date().toISOString()};this.projects.push(project);try{await this.save()}catch(e){this.projects.splice(this.projects.indexOf(project),1);throw e}return project})}
  async addService(projectId,input){const cwd=await rootPath(input.cwd||this.projects.find(x=>x.id===projectId)?.root||'');return this.mutate(async()=>{const p=this.projects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');const rel=path.relative(p.root,cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw fail(400,'服务工作目录必须位于项目根目录内');if(typeof input.executable!=='string'||!input.executable.trim()||/[\r\n\0]/.test(input.executable))throw fail(400,'可执行文件无效');if(!Array.isArray(input.args)||input.args.some(a=>typeof a!=='string'||a.length>4096)||input.args.length>64)throw fail(400,'参数无效');if(p.services.some(s=>serviceCommandKey(s)===serviceCommandKey({...input,cwd})))throw fail(409,'相同启动入口已登记');const s={id:id(),name:String(input.name||input.executable).slice(0,100),cwd,executable:input.executable,args:input.args,port:Number.isInteger(input.port)&&input.port>0&&input.port<65536?input.port:null,createdAt:new Date().toISOString()};p.services.push(s);try{await this.save()}catch(e){p.services.splice(p.services.indexOf(s),1);throw e}return s})}
  async updateWorkspace(input){
