@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {promises as fs} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {Registry,Runner,inspect,suggestServices,checkService,fail,sanitize} from './core.js';
+import {Registry,Runner,inspect,suggestServices,checkService,fail,sanitize,serviceCommandKey} from './core.js';
 const here=path.dirname(fileURLToPath(import.meta.url));
 const web=path.resolve(here,'../web');
 const data=process.env.A_MANAGE_DATA_DIR||path.resolve(here,'../../../..','AI','data','Projects','A.Manage');
@@ -64,7 +64,7 @@ const route=async(req,res)=>{
  if(m&&method==='DELETE'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');const result=await registry.removeProject(m[1],current=>{for(const s of current.services)if(serviceLocks.has(s.id)||runner.live.has(s.id)||runner.pending.has(s.id)||runner.stopping.has(s.id)||runner.restarting.has(s.id))throw fail(409,'项目存在运行中或正在操作的服务，请先停止服务再取消登记')});invalidate();return json(res,200,result)}
  m=url.match(/^\/api\/v1\/services\/([^/]+)$/);if(m&&method==='PATCH')return locked(m[1],async()=>{const {service}=registry.find(m[1]);if(['starting','running','stopping'].includes(runner.state(service).state))throw fail(409,'请先停止服务，再编辑启动配置');const result=await registry.updateService(m[1],await read(req));invalidate();return json(res,200,{service:result})});
  if(m&&method==='DELETE')return locked(m[1],async()=>{const {service}=registry.find(m[1]);if(['starting','running','stopping'].includes(runner.state(service).state))throw fail(409,'服务仍在运行，拒绝取消登记');const result=await registry.removeService(m[1]);invalidate();return json(res,200,result)});
- m=url.match(/^\/api\/v1\/projects\/([^/]+)\/suggestions$/);if(m&&method==='GET'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');return json(res,200,await suggestServices(p.root))}
+ m=url.match(/^\/api\/v1\/projects\/([^/]+)\/suggestions$/);if(m&&method==='GET'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');const data=await suggestServices(p.root);return json(res,200,{...data,suggestions:data.suggestions.filter(item=>!p.services.some(s=>serviceCommandKey(s)===serviceCommandKey(item)))})}
  m=url.match(/^\/api\/v1\/projects\/([^/]+)\/scan$/);if(m&&method==='POST'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');return json(res,200,{report:await inspect(p.root)})}
  m=url.match(/^\/api\/v1\/services\/([^/]+)\/(logs|check)$/);if(m&&method==='GET'){const {service}=registry.find(m[1]);return json(res,200,m[2]==='logs'?{logs:runner.logs(service)}:{check:await checkService(service,runner)})}
  m=url.match(/^\/api\/v1\/services\/([^/]+)\/operations$/);if(m&&method==='POST'){const {service}=registry.find(m[1]);const b=await read(req);if(!['start','stop','restart'].includes(b.action))throw fail(400,'无效操作');const key=String(req.headers['idempotency-key']||'');if(!/^[a-zA-Z0-9_-]{8,100}$/.test(key))throw fail(400,'缺少有效 Idempotency-Key');const scope=m[1]+':'+key;
