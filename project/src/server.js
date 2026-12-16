@@ -60,7 +60,8 @@ const route=async(req,res)=>{
  if(url==='/api/v1/batch'&&method==='POST'){
  const b=await read(req);if(!['start','stop','restart'].includes(b.action)||!Array.isArray(b.services)||!b.services.length||b.services.length>200||b.services.some(s=>typeof s!=='string'))throw fail(400,'批量操作无效');
  const ids=[...new Set(b.services)];for(const id of ids)registry.find(id);
- const results=await Promise.all(ids.map(async id=>{try{return {id,ok:true,result:await locked(id,()=>runner[b.action](registry.find(id).service))}}catch(e){return {id,ok:false,error:sanitize(e.message)}}}));
+ const results=new Array(ids.length);let cursor=0;
+ await Promise.all(Array.from({length:Math.min(4,ids.length)},async()=>{while(cursor<ids.length){const index=cursor++,id=ids[index];try{results[index]={id,ok:true,result:await locked(id,()=>runner[b.action](registry.find(id).service))}}catch(e){results[index]={id,ok:false,error:sanitize(e.message)}}}}));
  invalidate();return json(res,200,{results});
  }
  if(url==='/api/v1/projects'&&method==='GET')return json(res,200,{projects:projectsSnapshot()});
