@@ -29,7 +29,7 @@ export async function inspect(root,{limit=1800,depth=6}={}){
 // Bounded read-only discovery; never execute a discovered script during scanning.
 export async function suggestServices(root,{maxEntries=1800,maxDepth=6}={}){
  const {base,dirs,scanned,truncated}=await inventory(root,maxEntries,maxDepth),suggestions=[],seen=new Set();
- const add=s=>{const key=serviceCommandKey(s);if(!seen.has(key)&&suggestions.length<80){seen.add(key);suggestions.push({...s,id:crypto.randomUUID(),port:s.port||null,classification:'unverified-candidate',risk:'需人工核对用途与副作用，可能不是常驻服务'})}};
+ const add=s=>{const key=serviceCommandKey(s);if(!seen.has(key)&&suggestions.length<80){seen.add(key);suggestions.push({...s,id:crypto.randomUUID(),port:Number.isInteger(s.port)&&s.port>0&&s.port<=65535?s.port:null,classification:'unverified-candidate',risk:'需人工核对用途与副作用，可能不是常驻服务'})}};
  for(const {dir,entries} of dirs){
   const names=new Set(entries.filter(e=>e.isFile()&&!e.isSymbolicLink()).map(e=>e.name));
   const relative=file=>path.relative(base,path.join(dir,file)).replaceAll('\\','/');
@@ -39,7 +39,7 @@ export async function suggestServices(root,{maxEntries=1800,maxDepth=6}={}){
     const json=JSON.parse(await fs.readFile(pkg,'utf8'));const scripts=json.scripts||{};
     for(const key of ['start','dev','serve','preview','dev:tauri','tauri','desktop','start:desktop']){
      if(typeof scripts[key]!=='string')continue;
-     add({name:(json.name||path.basename(dir))+' · '+key,cwd:dir,executable:process.platform==='win32'?'cmd.exe':'npm',args:process.platform==='win32'?['/d','/c','npm.cmd','run',key]:['run',key],source:relative('package.json'),reason:'Node scripts.'+key,port:null});
+     add({name:(json.name||path.basename(dir))+' · '+key,cwd:dir,executable:process.platform==='win32'?'cmd.exe':'npm',args:process.platform==='win32'?['/d','/c','npm.cmd','run',key]:['run',key],source:relative('package.json'),reason:'Node scripts.'+key,port:Number(scripts[key].match(/(?:--port(?:=|\s+)|(?:^|\s)-p\s+)(\d{1,5})(?=\s|$)/)?.[1])||null});
     }
    }
   }catch{}
@@ -256,21 +256,21 @@ export function portBusy(port){return new Promise(resolve=>{const s=net.connect(
 async function listenerOwners(port){
  if(process.platform!=='win32')return null;
  try{const {stdout}=await promisify(execFile)('netstat.exe',['-ano','-p','tcp'],{windowsHide:true,timeout:4000,maxBuffer:4*1024*1024});
- const owners=new Set();for(const line of stdout.split(/\r?\n/)){const fields=line.trim().split(/\s+/);if(fields[0]!=='TCP'||fields.length!==5||!['0.0.0.0:'+port,'127.0.0.1:'+port].includes(fields[1])||fields[2]!=='0.0.0.0:0')continue;const pid=Number(fields[4]);if(Number.isInteger(pid)&&pid>0)owners.add(pid)}return owners;
+ const owners=new Set();owners.addresses=new Set();for(const line of stdout.split(/\r?\n/)){const fields=line.trim().split(/\s+/);if(fields[0]!=='TCP'||fields.length!==5||!['0.0.0.0:'+port,'127.0.0.1:'+port].includes(fields[1])||fields[2]!=='0.0.0.0:0')continue;const pid=Number(fields[4]);if(Number.isInteger(pid)&&pid>0){owners.add(pid);owners.addresses.add(fields[1].slice(0,fields[1].lastIndexOf(':')))}}return owners;
  }catch{return null}
 }
 function probeHttp(port){return new Promise(resolve=>{const req=http.request({host:'127.0.0.1',port,path:'/',method:'HEAD',timeout:1500},res=>{res.resume();resolve(res.statusCode>=200&&res.statusCode<400)});req.on('error',()=>resolve(false));req.on('timeout',()=>{req.destroy();resolve(false)});req.end()})}
 export async function checkService(service,runner){
  const state=runner.state(service);const number=service.port||state.detectedPort||null;
  const reachable=number&&state.state==='running'?await portBusy(number):null;
- const item=runner.live?.get(service.id);let ownership='unverified',webUrl=null;
+ const item=runner.live?.get(service.id);let ownership='unverified',webUrl=null,addresses=[];
  if(reachable&&item&&item.child.pid===state.pid&&item.child.exitCode===null&&!item.child.killed){
  const owners=await listenerOwners(number);
  if(owners?.size===1&&owners.has(state.pid)&&runner.live.get(service.id)===item&&item.child.exitCode===null&&!item.child.killed){
- ownership='verified-direct';
+ ownership='verified-direct';addresses=[...owners.addresses];
  if(await probeHttp(number)){const again=await listenerOwners(number);if(again?.size===1&&again.has(state.pid)&&runner.live.get(service.id)===item&&item.child.exitCode===null&&!item.child.killed)webUrl='http://127.0.0.1:'+number+'/'}
  }
  }
  const health=state.state==='failed'?'failed':state.state==='stopped'?'stopped':state.state==='unknown'?'unknown':state.state==='running'?(number?(reachable?(webUrl?'healthy':'unknown'):'degraded'):'running-no-port'):'starting';
- return {serviceId:service.id,process:state,port:{number,reachable,ownership,source:service.port?'configured':state.detectedPort?'output':'unknown'},webUrl,candidateUrl:null,health,checkedAt:new Date().toISOString(),note:reachable&&!webUrl?(ownership==='verified-direct'?'已确认直接监听进程，但未确认 HTTP 入口':'端口可达，监听进程归属未确认，不提供访问链接'):null};
+ return {serviceId:service.id,process:state,port:{number,reachable,ownership,source:service.port?'configured':state.detectedPort?'output':'unknown'},network:{addresses,configuredPort:service.port||null,detectedPort:state.detectedPort||null},webUrl,candidateUrl:null,health,checkedAt:new Date().toISOString(),note:reachable&&!webUrl?(ownership==='verified-direct'?'已确认直接监听进程，但未确认 HTTP 入口':'端口可达，监听进程归属未确认，不提供访问链接'):null};
 }
