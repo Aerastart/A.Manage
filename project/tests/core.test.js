@@ -115,3 +115,15 @@ test('本地访问凭证使用随机会话而不是固定确认头',async()=>{
  assert.match(server,/HttpOnly; SameSite=Strict/);
  assert.match(server,/if\(!sessionOK\(req\)\)/);
 });
+
+test('扫描入口仅使用单次目录条目预算，截断后不读超额候选',async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-budget-'));
+ try{
+  for(let i=0;i<12;i++)await writeFile(path.join(d,'launch'+i+'.cmd'),'@echo off');
+  const {suggestServices}=await import('../src/core.js');
+  const r=await suggestServices(d,{maxEntries:3,maxDepth:1});
+  assert.equal(r.scanned,4);assert.equal(r.truncated,true);
+  assert.ok(r.suggestions.length<=3);
+  assert.ok(r.suggestions.every(x=>x.classification==='unverified-candidate'));
+ }finally{await rm(d,{recursive:true,force:true})}
+});

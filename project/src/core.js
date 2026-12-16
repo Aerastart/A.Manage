@@ -21,21 +21,23 @@ export async function inspect(root,{limit=1200,depth=4}={}) {
 // Bounded read-only discovery; never execute a discovered script during scanning.
 export async function suggestServices(root,{maxEntries=1800,maxDepth=6}={}){
  const base=await rootPath(root),suggestions=[],seen=new Set(),dirs=[];
- const add=s=>{const key=[s.cwd,s.executable,...s.args].join('|').toLowerCase();if(!seen.has(key)&&suggestions.length<80){seen.add(key);suggestions.push({...s,id:crypto.randomUUID(),port:s.port||null})}};
+ const add=s=>{const key=[s.cwd,s.executable,...s.args].join('|').toLowerCase();if(!seen.has(key)&&suggestions.length<80){seen.add(key);suggestions.push({...s,id:crypto.randomUUID(),port:s.port||null,classification:'unverified-candidate',risk:'需人工核对用途与副作用，可能不是常驻服务'})}};
  let scanned=0,truncated=false;
  async function walk(dir,depth){
   if(depth>maxDepth||scanned>=maxEntries){truncated=true;return}
-  dirs.push(dir);let entries;
+  let entries;
   try{entries=await fs.readdir(dir,{withFileTypes:true})}catch{return}
+  // Reuse the first directory listing; never perform a second unbudgeted readdir.
+  const accepted=[];dirs.push({dir,entries:accepted});
   for(const entry of entries){
    if(++scanned>maxEntries){truncated=true;break}
+   accepted.push(entry);
    if(entry.isSymbolicLink())continue;
    if(entry.isDirectory()&&!EXCLUDE.has(entry.name.toLowerCase())&&!SECRET.test(entry.name))await walk(path.join(dir,entry.name),depth+1);
   }
  }
  await walk(base,0);
- for(const dir of dirs){
-  let entries;try{entries=await fs.readdir(dir,{withFileTypes:true})}catch{continue}
+ for(const {dir,entries} of dirs){
   const names=new Set(entries.filter(e=>e.isFile()&&!e.isSymbolicLink()).map(e=>e.name));
   const relative=file=>path.relative(base,path.join(dir,file)).replaceAll('\\','/');
   const pkg=path.join(dir,'package.json');
@@ -67,7 +69,7 @@ export async function suggestServices(root,{maxEntries=1800,maxDepth=6}={}){
   }
   if(names.has('go.mod')&&names.has('main.go'))add({name:path.basename(dir)+' · Go',cwd:dir,executable:'go',args:['run','.'],source:relative('main.go'),reason:'检测到 Go main.go 候选',port:null});
  }
- return {suggestions,scanned,truncated,warning:'仅扫描文件名与受限 package.json 清单，不执行脚本；候选入口不保证可运行。启动前必须人工确认。'};
+ return {suggestions,scanned,truncated,warning:'目录只读取一次并共享条目预算；仅扫描文件名与受限 package.json 清单，不执行脚本；所有候选均未验证，启动前必须人工确认。'};
 }
 export class Registry {
  constructor(file){this.file=file;this.projects=[];this.writeQueue=Promise.resolve()}

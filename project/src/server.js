@@ -38,7 +38,7 @@ let snapshot=null;const invalidate=()=>{snapshot=null};const projectsSnapshot=()
 runner.subscribers.add(e=>{if(e.type==='state'||e.type==='port')invalidate()});
 const json=(res,status,obj)=>{res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(JSON.stringify(obj))};
 const read=async req=>{let s='';for await(const b of req){s+=b;if(s.length>64*1024)throw fail(413,'请求过大')}try{return JSON.parse(s||'{}')}catch{throw fail(400,'JSON 格式错误')}};
-const originOK=req=>{const origin=req.headers.origin;if(!origin)return true;try{const u=new URL(origin);return (u.hostname==='127.0.0.1'||u.hostname==='localhost')&&u.port===String(port)}catch{return false}};
+const originOK=req=>{const origin=req.headers.origin;if(!origin)return true;try{const u=new URL(origin);return u.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(u.hostname)&&u.port===String(port)}catch{return false}};
 const route=async(req,res)=>{
  const authority=String(req.headers.host||'');if(!['127.0.0.1:'+port,'localhost:'+port,'[::1]:'+port].includes(authority))throw fail(403,'只允许本机地址访问');
  const u=new URL(req.url,'http://localhost');const url=u.pathname;const method=req.method;
@@ -50,6 +50,7 @@ const route=async(req,res)=>{
  if(url.startsWith('/api/')){
  if(!originOK(req))throw fail(403,'Origin 不允许');
  if(url==='/api/v1/session'&&method==='POST'){
+  if(!req.headers.origin||!originOK(req))throw fail(403,'会话建立必须来自同源浏览器');
   if(!equalSecret(req.headers['x-am-bootstrap'],accessKey))throw fail(403,'未授权的本机客户端');
   const token=crypto.randomBytes(32).toString('hex');
   sessions.set(token,Date.now()+8*60*60*1000);
