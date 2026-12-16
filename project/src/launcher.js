@@ -41,12 +41,15 @@ const existing=()=>new Promise(resolve=>{
  });
  req.on('error',()=>resolve(false));req.on('timeout',()=>{req.destroy();resolve(false)});
 });
-if(await occupied(port)&&!await existing()){
- const original=port;let found=false;
- for(let candidate=4101;candidate<=4200;candidate++){if(candidate===original)continue;if(!await occupied(candidate)){port=candidate;url='http://'+host+':'+port+'/';found=true;break}}
- if(!found)throw Error('A.Manage 保留端口范围 4101–4200 已占用');
- console.warn('原端口 '+original+' 不可复用，改用 '+port+'，不结束其他进程。');
+// Search existing compatible instances before selecting any free fallback.
+const requestedPort=port;
+let reused=false,free=null;
+for(const candidate of [requestedPort,...Array.from({length:100},(_,i)=>4101+i).filter(n=>n!==requestedPort)]){
+ port=candidate;url='http://'+host+':'+port+'/';
+ if(await occupied(port)){if(await existing()){reused=true;break}}
+ else if(free===null)free=port;
 }
+if(!reused){if(free===null)throw Error('A.Manage 保留端口范围 4101–4200 已占用');port=free;url='http://'+host+':'+port+'/';if(port!==requestedPort)console.warn('原端口 '+requestedPort+' 不可复用，改用 '+port+'，不结束其他进程。')}
 if(await occupied(port)){
  if(await existing()){
   console.log('A.Manage 已运行，直接打开现有页面。');
