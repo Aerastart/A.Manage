@@ -57,6 +57,14 @@ const route=async(req,res)=>{
    return json(res,200,stdout.trim()?{cancelled:false,file:stdout.trim()}:{cancelled:true});
   }catch(e){throw fail(500,'无法选择文件：'+sanitize(e.message))}finally{pickerBusy=false}
  }
+ if(url==='/api/v1/workspace'&&method==='GET')return json(res,200,{categories:registry.categories,groups:registry.groups});
+ if(url==='/api/v1/workspace'&&method==='PUT'){const result=await registry.updateWorkspace(await read(req));invalidate();return json(res,200,result)}
+ if(url==='/api/v1/batch'&&method==='POST'){
+ const b=await read(req);if(!['start','stop','restart'].includes(b.action)||!Array.isArray(b.services)||!b.services.length||b.services.length>200||b.services.some(s=>typeof s!=='string'))throw fail(400,'批量操作无效');
+ const ids=[...new Set(b.services)];for(const id of ids)registry.find(id);
+ const results=await Promise.all(ids.map(async id=>{try{return {id,ok:true,result:await locked(id,()=>runner[b.action](registry.find(id).service))}}catch(e){return {id,ok:false,error:sanitize(e.message)}}}));
+ invalidate();return json(res,200,{results});
+ }
  if(url==='/api/v1/projects'&&method==='GET')return json(res,200,{projects:projectsSnapshot()});
  if(url==='/api/v1/projects'&&method==='POST'){const project=await registry.add(await read(req));invalidate();return json(res,201,{project})}
  let m=url.match(/^\/api\/v1\/projects\/([^/]+)\/services$/);if(m&&method==='POST'){const service=await registry.addService(m[1],await read(req));invalidate();return json(res,201,{service})}
