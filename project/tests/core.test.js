@@ -153,7 +153,7 @@ test('跨 stdout 分块的敏感日志不应在未拼接完整行时泄露',asyn
  const runner=new Runner();const s={id:'chunked-secret',cwd:d,executable:process.execPath,args:['-e',"process.stdout.write('token=');setTimeout(()=>{process.stdout.write('syntheticsecret\\n');process.exit(0)},50)"],port:null};
  try{
   await runner.start(s);
-  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('process close timeout')),4000);const cb=e=>{if(e.type==='state'&&e.serviceId===s.id&&e.state==='stopped'){clearTimeout(timer);runner.subscribers.delete(cb);resolve()}};runner.subscribers.add(cb)});
+  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('process close timeout')),4000);const cb=e=>{if(e.type==='state'&&e.serviceId===s.id&&e.state==='stopped'){clearTimeout(timer);runner.subscribers.delete(cb);resolve()}};runner.subscribers.add(cb);if(runner.state(s).state==='stopped')cb({type:'state',serviceId:s.id,state:'stopped'})});
   const lines=runner.logs(s).map(x=>x.line);
   assert.ok(lines.some(x=>x.includes('token=[REDACTED]')));
   assert.ok(lines.every(x=>!x.includes('syntheticsecret')));
@@ -187,4 +187,4 @@ test('project deregistration removes nested service records without deleting sou
 
 test('direct Windows batch entry matches scanned wrapper',async()=>{const {launchCommand}=await import('../src/core.js');for(const executable of ['npm.cmd','C:\\My Project\\启动.bat']){const args=['run','start'];assert.deepEqual(launchCommand({executable,args},'win32'),launchCommand({executable:'cmd.exe',args:['/d','/c',executable,...args]},'win32'))}});
 
-test('web render must use stored check result and recognize Windows batch extension',async()=>{const {readFile}=await import('node:fs/promises');const source=await readFile(new URL('../web/app.js',import.meta.url),'utf8');assert.match(source,/else if\(prior\.candidateUrl\)/);assert.doesNotMatch(source,/else if\(result\.candidateUrl\)/);assert.ok(source.includes(String.raw`if(/\.(cmd|bat)$/i.test(executable))`))});
+test('web render uses stored check result and delegates batch wrapping to backend',async()=>{const {readFile}=await import('node:fs/promises');const source=await readFile(new URL('../web/app.js',import.meta.url),'utf8');assert.match(source,/else if\(prior\.candidateUrl\)/);assert.doesNotMatch(source,/else if\(result\.candidateUrl\)/);assert.ok(!source.includes(String.raw`if(/\.(cmd|bat)$/i.test(executable))`))});
