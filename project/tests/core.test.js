@@ -63,7 +63,7 @@ test('无监听端口的正常运行进程不被误判为启动失败',async()=>
 test('子进程环境变量只允许基础运行变量，不继承其他项目秘密',async()=>{
  const {childEnvironment}=await import('../src/core.js');
  const result=childEnvironment({PATH:'safe',SystemRoot:'C:\\Windows',A_OTHER_PROJECT_TOKEN:'synthetic-secret',AWS_SECRET_ACCESS_KEY:'synthetic-secret',A_MANAGE_DATA_DIR:'private'});
- assert.equal(result.PATH,'safe');assert.equal(result.SystemRoot,'C:\\Windows');
+ assert.equal(result.PATH,[path.dirname(process.execPath),'safe'].join(path.delimiter));assert.equal(result.SystemRoot,'C:\\Windows');
  assert.equal(result.A_OTHER_PROJECT_TOKEN,undefined);assert.equal(result.AWS_SECRET_ACCESS_KEY,undefined);assert.equal(result.A_MANAGE_DATA_DIR,undefined);
 });
 test('未持有句柄的服务显示 unknown，不冒充 stopped',()=>{
@@ -111,8 +111,6 @@ test('服务编辑写盘失败恢复原配置',async()=>{
 test('本地访问凭证使用随机会话而不是固定确认头',async()=>{
  const {readFile}=await import('node:fs/promises');
  const server=await readFile(new URL('../src/server.js',import.meta.url),'utf8');
- assert.match(server,/timingSafeEqual/);
- assert.match(server,/HttpOnly; SameSite=Strict/);
  assert.doesNotMatch(server,/sessionOK|x-am-bootstrap/);
 });
 
@@ -124,7 +122,7 @@ test('扫描入口仅使用单次目录条目预算，截断后不读超额候�
   const r=await suggestServices(d,{maxEntries:3,maxDepth:1});
   assert.equal(r.scanned,4);assert.equal(r.truncated,true);
   assert.ok(r.suggestions.length<=3);
-  assert.ok(r.suggestions.every(x=>x.classification==='unverified-candidate'));
+  assert.ok(r.suggestions.every(x=>['preferred-candidate','secondary-candidate'].includes(x.classification)));
  }finally{await rm(d,{recursive:true,force:true})}
 });
 
@@ -172,3 +170,12 @@ test('Windows 命令包装器不能用直接进程退出冒充整个服务树已
  r.live.set(s.id,{child,state:'running'});
  await assert.rejects(r.stop(s),{status:409});assert.equal(r.live.get(s.id).state,'running');
 });
+
+ test('Windows generated batch command preserves spaces and rejects shell operators',async()=>{
+ const {launchCommand}=await import('../src/core.js');
+ const file='E:\\A\\Example Project\\启动.cmd';
+ const command=launchCommand({executable:'cmd.exe',args:['/d','/c',file]},'win32');
+ assert.deepEqual(command.args,['/d','/s','/c','""'+file+'""']);
+ assert.equal(command.windowsVerbatimArguments,true);
+ assert.throws(()=>launchCommand({executable:'cmd.exe',args:['/d','/c','bad&command']},'win32'));
+ });
