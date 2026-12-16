@@ -21,7 +21,7 @@ const operations=new Map();const inFlight=new Map();
 const staticAssets=new Map();for(const name of ['index.html','app.js','style.css'])staticAssets.set(name,await fs.readFile(path.join(web,name)));
 // The registry is loaded once; snapshots are materialized only after a change, not per request.
 let snapshot=null;const invalidate=()=>{snapshot=null};const projectsSnapshot=()=>snapshot??=registry.projects.map(p=>({...p,services:p.services.map(s=>({...s,runtime:runner.state(s)}))}));
-runner.subscribers.add(e=>{if(e.type==='state')invalidate()});
+runner.subscribers.add(e=>{if(e.type==='state'||e.type==='port')invalidate()});
 const json=(res,status,obj)=>{res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(JSON.stringify(obj))};
 const read=async req=>{let s='';for await(const b of req){s+=b;if(s.length>64*1024)throw fail(413,'请求过大')}try{return JSON.parse(s||'{}')}catch{throw fail(400,'JSON 格式错误')}};
 const originOK=req=>{const origin=req.headers.origin;if(!origin)return true;try{const u=new URL(origin);return (u.hostname==='127.0.0.1'||u.hostname==='localhost')&&u.port===String(port)}catch{return false}};

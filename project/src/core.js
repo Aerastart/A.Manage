@@ -152,11 +152,10 @@ export function portBusy(port){return new Promise(resolve=>{const s=net.connect(
 export async function checkService(service,runner){
  const state=runner.state(service);const number=service.port||state.detectedPort||null;
  const reachable=number&&state.state==='running'?await portBusy(number):null;
- let webUrl=null;
+ const webUrl=null;
  // Port availability alone is not proof that this service owns the listener.
  // Do not expose a clickable URL until ownership can be independently verified.
  const portOwnership='unverified';
- webUrl=null;
  const health=state.state==='failed'?'failed':state.state==='stopped'?'stopped':state.state==='unknown'?'unknown':state.state==='running'?(number?(reachable?'unknown':'degraded'):'running-no-port'):'starting';
  return {serviceId:service.id,process:state,port:{number,reachable,ownership:portOwnership,source:service.port?'configured':state.detectedPort?'output':'unknown'},webUrl,health,checkedAt:new Date().toISOString(),note:reachable?'端口可达，但尚未核验监听进程归属；不提供可能误导的访问链接':null};
 }
