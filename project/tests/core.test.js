@@ -161,3 +161,14 @@ test('跨 stdout 分块的敏感日志不应在未拼接完整行时泄露',asyn
   assert.ok(lines.every(x=>!x.includes('syntheticsecret')));
  }finally{const item=runner.live.get(s.id);if(item)item.child.kill();await rm(d,{recursive:true,force:true})}
 });
+
+test('停止仅允许管理器当前持有的子进程，拒绝外部句柄',async()=>{
+ const r=new Runner();await assert.rejects(r.stop({id:'external-process',executable:'node.exe'}),{status:409});
+});
+test('Windows 命令包装器不能用直接进程退出冒充整个服务树已停止',async()=>{
+ if(process.platform!=='win32')return;
+ const r=new Runner(),s={id:'wrapper',executable:'cmd.exe'};
+ const child={pid:12345,exitCode:null,killed:false,kill(){throw Error('should not kill wrapper')}};
+ r.live.set(s.id,{child,state:'running'});
+ await assert.rejects(r.stop(s),{status:409});assert.equal(r.live.get(s.id).state,'running');
+});

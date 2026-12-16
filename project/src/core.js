@@ -146,9 +146,14 @@ export class Runner {
   const item=this.live.get(s.id);if(!item)throw fail(409,'只能停止由当前 A.Manage 实例启动的服务');
   if(item.state==='stopping')throw fail(409,'正在停止');
   if(process.platform==='win32'&&!force){
-   // Windows console/GUI descendants cannot be safely terminated as a tree
-   // without independent process ownership verification. Fail closed.
-   throw fail(409,'Windows 安全停止尚未完成进程树归属核验；拒绝强制结束，请使用服务自身退出方式');
+   // A Windows signal to a Node ChildProcess terminates only that exact direct
+   // child, not its descendants. Shell/script wrappers must never be treated
+   // as proof of ownership of their descendants.
+   const exe=String(s.executable||'').replaceAll('\\','/').split('/').pop().toLowerCase();
+   const wrappers=new Set(['cmd','cmd.exe','powershell','powershell.exe','pwsh','pwsh.exe','npm','npm.cmd','npx','npx.cmd','yarn','yarn.cmd','pnpm','pnpm.cmd','bun','bun.exe','python','python.exe','py','py.exe','cargo','cargo.exe','go','go.exe']);
+   if(wrappers.has(exe)||/\.(bat|cmd|ps1)$/i.test(exe))throw fail(409,'此服务通过脚本或命令包装器启动，无法证明子进程归属；拒绝停止以免留下孤儿进程');
+   if(!item.child.pid||item.child.exitCode!==null||item.child.killed)throw fail(409,'当前直接进程句柄已不可确认，拒绝停止');
+   // Direct process only; do not use taskkill /T or kill by a reused PID.
   }
   if(force)throw fail(409,'强制终止尚未开放：缺少进程树归属验证，避免误停其他项目');
   this.stopping.add(s.id);item.state='stopping';
