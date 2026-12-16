@@ -1,8 +1,10 @@
-import {spawn} from 'node:child_process';
+import {spawn,execFile} from 'node:child_process';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import net from 'node:net';
+import http from 'node:http';
+import {promisify} from 'node:util';
 const EXCLUDE = new Set(['.git','node_modules','.next','dist','build','coverage','.venv','venv','target','.cache','secrets','private','data']);
 const SECRET = /(^|[._-])(secret|token|password|credential|private.?key|\.env)([._-]|$)/i;
 export const id = () => crypto.randomUUID();
@@ -246,14 +248,25 @@ export class Runner {
  }
 }
 export function portBusy(port){return new Promise(resolve=>{const s=net.connect({host:'127.0.0.1',port,timeout:800});s.once('connect',()=>{s.destroy();resolve(true)});s.once('error',()=>resolve(false));s.once('timeout',()=>{s.destroy();resolve(false)})})}
+// Verify direct listener ownership only; descendants require separate lifecycle proof.
+async function listenerOwners(port){
+ if(process.platform!=='win32')return null;
+ try{const {stdout}=await promisify(execFile)('netstat.exe',['-ano','-p','tcp'],{windowsHide:true,timeout:4000,maxBuffer:4*1024*1024});
+ const owners=new Set();for(const line of stdout.split(/\r?\n/)){const fields=line.trim().split(/\s+/);if(fields[0]!=='TCP'||fields.length!==5||!['0.0.0.0:'+port,'127.0.0.1:'+port].includes(fields[1])||fields[2]!=='0.0.0.0:0')continue;const pid=Number(fields[4]);if(Number.isInteger(pid)&&pid>0)owners.add(pid)}return owners;
+ }catch{return null}
+}
+function probeHttp(port){return new Promise(resolve=>{const req=http.request({host:'127.0.0.1',port,path:'/',method:'HEAD',timeout:1500},res=>{res.resume();resolve(true)});req.on('error',()=>resolve(false));req.on('timeout',()=>{req.destroy();resolve(false)});req.end()})}
 export async function checkService(service,runner){
  const state=runner.state(service);const number=service.port||state.detectedPort||null;
  const reachable=number&&state.state==='running'?await portBusy(number):null;
- const webUrl=null;
- const candidateUrl=reachable?('http://127.0.0.1:'+number+'/'):null;
- // Port availability alone is not proof that this service owns the listener.
- // Do not expose a clickable URL until ownership can be independently verified.
- const portOwnership='unverified';
- const health=state.state==='failed'?'failed':state.state==='stopped'?'stopped':state.state==='unknown'?'unknown':state.state==='running'?(number?(reachable?'unknown':'degraded'):'running-no-port'):'starting';
- return {serviceId:service.id,process:state,port:{number,reachable,ownership:portOwnership,source:service.port?'configured':state.detectedPort?'output':'unknown'},webUrl,candidateUrl,health,checkedAt:new Date().toISOString(),note:reachable?'端口可达，但尚未核验监听进程归属；不提供可能误导的访问链接':null};
+ const item=runner.live?.get(service.id);let ownership='unverified',webUrl=null;
+ if(reachable&&item&&item.child.pid===state.pid&&item.child.exitCode===null&&!item.child.killed){
+ const owners=await listenerOwners(number);
+ if(owners?.size===1&&owners.has(state.pid)&&runner.live.get(service.id)===item&&item.child.exitCode===null&&!item.child.killed){
+ ownership='verified-direct';
+ if(await probeHttp(number)){const again=await listenerOwners(number);if(again?.size===1&&again.has(state.pid)&&runner.live.get(service.id)===item&&item.child.exitCode===null&&!item.child.killed)webUrl='http://127.0.0.1:'+number+'/'}
+ }
+ }
+ const health=state.state==='failed'?'failed':state.state==='stopped'?'stopped':state.state==='unknown'?'unknown':state.state==='running'?(number?(reachable?(webUrl?'healthy':'unknown'):'degraded'):'running-no-port'):'starting';
+ return {serviceId:service.id,process:state,port:{number,reachable,ownership,source:service.port?'configured':state.detectedPort?'output':'unknown'},webUrl,candidateUrl:null,health,checkedAt:new Date().toISOString(),note:reachable&&!webUrl?(ownership==='verified-direct'?'已确认直接监听进程，但未确认 HTTP 入口':'端口可达，监听进程归属未确认，不提供访问链接'):null};
 }
