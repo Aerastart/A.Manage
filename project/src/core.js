@@ -76,6 +76,26 @@ export class Registry {
  async save(){await fs.mkdir(path.dirname(this.file),{recursive:true});const temp=this.file+'.'+process.pid+'.'+crypto.randomUUID()+'.tmp';try{await fs.writeFile(temp,JSON.stringify({schema:1,projects:this.projects},null,2),{mode:0o600});await fs.rename(temp,this.file)}catch(e){await fs.rm(temp,{force:true}).catch(()=>{});throw e}}
  async add(input){const root=await rootPath(input.root);return this.mutate(async()=>{if(this.projects.some(p=>p.root.toLowerCase()===root.toLowerCase()))throw fail(409,'项目已登记');const project={id:id(),name:String(input.name||path.basename(root)).slice(0,100),root,services:[],createdAt:new Date().toISOString()};this.projects.push(project);try{await this.save()}catch(e){this.projects.splice(this.projects.indexOf(project),1);throw e}return project})}
  async addService(projectId,input){const cwd=await rootPath(input.cwd||this.projects.find(x=>x.id===projectId)?.root||'');return this.mutate(async()=>{const p=this.projects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');const rel=path.relative(p.root,cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw fail(400,'服务工作目录必须位于项目根目录内');if(typeof input.executable!=='string'||!input.executable.trim()||/[\r\n\0]/.test(input.executable))throw fail(400,'可执行文件无效');if(!Array.isArray(input.args)||input.args.some(a=>typeof a!=='string'||a.length>4096)||input.args.length>64)throw fail(400,'参数无效');const s={id:id(),name:String(input.name||input.executable).slice(0,100),cwd,executable:input.executable,args:input.args,port:Number.isInteger(input.port)&&input.port>0&&input.port<65536?input.port:null,createdAt:new Date().toISOString()};p.services.push(s);try{await this.save()}catch(e){p.services.splice(p.services.indexOf(s),1);throw e}return s})}
+ async renameProject(projectId,name){
+  if(typeof name!=='string'||!name.trim()||name.length>100)throw fail(400,'项目名称无效');
+  return this.mutate(async()=>{const p=this.projects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');const before=p.name;p.name=name.trim();try{await this.save()}catch(e){p.name=before;throw e}return p});
+ }
+ async removeProject(projectId){
+  return this.mutate(async()=>{const index=this.projects.findIndex(x=>x.id===projectId);if(index<0)throw fail(404,'项目不存在');const p=this.projects[index];if(p.services.length)throw fail(409,'请先取消登记项目内的全部服务');this.projects.splice(index,1);try{await this.save()}catch(e){this.projects.splice(index,0,p);throw e}return {removed:true,id:projectId}});
+ }
+ async updateService(serviceId,input){
+  return this.mutate(async()=>{const {project,service}=this.find(serviceId);const before={...service};
+   if(input.name!==undefined){if(typeof input.name!=='string'||!input.name.trim()||input.name.length>100)throw fail(400,'服务名称无效');service.name=input.name.trim()}
+   if(input.port!==undefined){if(input.port!==null&&(!Number.isInteger(input.port)||input.port<1||input.port>65535))throw fail(400,'端口无效');service.port=input.port}
+   if(input.executable!==undefined){if(typeof input.executable!=='string'||!input.executable.trim()||/[\r\n\0]/.test(input.executable))throw fail(400,'可执行文件无效');service.executable=input.executable}
+   if(input.args!==undefined){if(!Array.isArray(input.args)||input.args.length>64||input.args.some(a=>typeof a!=='string'||a.length>4096))throw fail(400,'参数无效');service.args=input.args}
+   if(input.cwd!==undefined){const cwd=await rootPath(input.cwd);const rel=path.relative(project.root,cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw fail(400,'工作目录超出项目范围');service.cwd=cwd}
+   try{await this.save()}catch(e){Object.assign(service,before);throw e}return service;
+  });
+ }
+ async removeService(serviceId){
+  return this.mutate(async()=>{const {project,service}=this.find(serviceId);const index=project.services.indexOf(service);project.services.splice(index,1);try{await this.save()}catch(e){project.services.splice(index,0,service);throw e}return {removed:true,id:serviceId}});
+ }
  find(serviceId){for(const p of this.projects){const service=p.services.find(x=>x.id===serviceId);if(service)return {project:p,service}}throw fail(404,'服务不存在')}
 }
 // Minimal inherited environment: never pass unrelated project credentials into managed children.
