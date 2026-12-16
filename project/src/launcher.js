@@ -36,8 +36,11 @@ if(child.connected)child.disconnect();
 if(ready&&!closed){
  console.log('A.Manage 已就绪：'+url);
  if(process.platform==='win32'){
-  const browser=spawn('explorer.exe',[url+'#access='+accessKey],{stdio:'ignore',windowsHide:true});
+  const address=url+'#access='+accessKey;
+  const browser=spawn('powershell.exe',['-NoProfile','-NonInteractive','-Command',"Start-Process '"+address+"'"],{stdio:'ignore',windowsHide:true});
   browser.once('error',e=>console.warn('浏览器未自动打开，请从启动器再次打开，不要使用无凭证的普通地址。('+e.message+')'));
+  browser.once('exit',code=>{if(code!==0)console.warn('默认浏览器打开失败，请使用下方完整授权地址。')});
+  console.log('本次启动授权地址（仅在本机使用，勿分享）：'+address);
   browser.unref();
  }else console.log('请在浏览器打开：'+url+'#access='+accessKey);
 }else if(!closed){
