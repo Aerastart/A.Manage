@@ -73,3 +73,9 @@ test('强制停止默认拒绝，不允许误杀其他进程',async()=>{
  const runner=new Runner();const service={id:'force-blocked'};
  await assert.rejects(runner.stop(service,{force:true}),{status:409});
 });
+
+test('外部端口可达不代表目标服务健康或归属',async()=>{
+ const net=await import('node:net');const {checkService}=await import('../src/core.js');
+ const listener=net.createServer();await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));
+ try{const port=listener.address().port;const runner={state:()=>({state:'running'})};const result=await checkService({id:'external',port},runner);assert.equal(result.port.reachable,true);assert.equal(result.port.ownership,'unverified');assert.equal(result.health,'unknown');assert.equal(result.webUrl,null)}finally{await new Promise(resolve=>listener.close(resolve))}
+});

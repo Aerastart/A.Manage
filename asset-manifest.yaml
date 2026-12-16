@@ -1,7 +1,19 @@
-# A.Manage 本地资产登记；仅已核验事实，不代表资源已存在。
+# A.Manage 已核验的本地资产；不记录秘密。
 project_id: A_MANAGE
 repository: Aerastart/A.Manage
-last_reviewed: "2026-12-15"
-local_project_path: null # 待用户核验；禁止推断为 E:\A\A.Manage
-resources: [] # 当前尚无已核验的本项目本地资产
-notes: "实际路径、工具版本、服务/端口/数据库/容器/网络/卷及配置位置在用户执行环境核验后登记；禁止保存秘密内容。"
+last_reviewed: "2026-12-16"
+local_project_path: "E:\\A\\A.Manage\\project"
+resources:
+  - kind: runtime
+    name: Node.js 22
+    path: "E:\\AI\\Environment\\NodeJS22\\node.exe"
+    version: "v22.16.0"
+    verified: true
+  - kind: data
+    path: "E:\\AI\\data\\Projects\\A.Manage"
+    verified: true
+  - kind: web
+    host: "127.0.0.1"
+    port: 4178
+    verified: true
+notes: "用户已验证本机 Web 与 API HTTP 200；不代表功能或安全验收。用户使用独立同步工具，不要求 Git 工作目录。"

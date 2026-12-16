@@ -3,7 +3,6 @@ import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import net from 'node:net';
-import http from 'node:http';
 const EXCLUDE = new Set(['.git','node_modules','.next','dist','build','coverage','.venv','venv','target','.cache','secrets','private','data']);
 const SECRET = /(^|[._-])(secret|token|password|credential|private.?key|\.env)([._-]|$)/i;
 export const id = () => crypto.randomUUID();
@@ -134,10 +133,10 @@ export async function checkService(service,runner){
  const state=runner.state(service);const number=service.port||state.detectedPort||null;
  const reachable=number&&state.state==='running'?await portBusy(number):null;
  let webUrl=null;
- if(reachable){
-  const url='http://127.0.0.1:'+number+'/';
-  webUrl=await new Promise(resolve=>{const req=http.get(url,{timeout:800},res=>{res.resume();resolve(url)});req.on('error',()=>resolve(null));req.on('timeout',()=>{req.destroy();resolve(null)})});
- }
- const health=state.state==='failed'?'failed':state.state==='stopped'?'stopped':state.state==='running'?(number?(reachable?'running':'degraded'):'running-no-port'):'starting';
- return {serviceId:service.id,process:state,port:{number,reachable,source:service.port?'configured':state.detectedPort?'output':'unknown'},webUrl,health,checkedAt:new Date().toISOString()};
+ // Port availability alone is not proof that this service owns the listener.
+ // Do not expose a clickable URL until ownership can be independently verified.
+ const portOwnership='unverified';
+ webUrl=null;
+ const health=state.state==='failed'?'failed':state.state==='stopped'?'stopped':state.state==='unknown'?'unknown':state.state==='running'?(number?(reachable?'unknown':'degraded'):'running-no-port'):'starting';
+ return {serviceId:service.id,process:state,port:{number,reachable,ownership:portOwnership,source:service.port?'configured':state.detectedPort?'output':'unknown'},webUrl,health,checkedAt:new Date().toISOString(),note:reachable?'端口可达，但尚未核验监听进程归属；不提供可能误导的访问链接':null};
 }

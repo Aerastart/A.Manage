@@ -28,7 +28,11 @@ const originOK=req=>{const origin=req.headers.origin;if(!origin)return true;try{
 const route=async(req,res)=>{
  const authority=String(req.headers.host||'');if(!['127.0.0.1:'+port,'localhost:'+port,'[::1]:'+port].includes(authority))throw fail(403,'只允许本机地址访问');
  const u=new URL(req.url,'http://localhost');const url=u.pathname;const method=req.method;
- if(url==='/healthz'&&method==='GET')return json(res,200,{status:'ok',version:'0.1.0'});
+ if(url==='/healthz'&&method==='GET'){
+  const proof=process.env.A_MANAGE_LAUNCH_PROOF;
+  if(proof&&req.headers['x-a-manage-launch-check']===proof)res.setHeader('x-a-manage-launch-proof',proof);
+  return json(res,200,{status:'ok',version:'0.1.0'});
+ }
  if(url.startsWith('/api/')){if(!originOK(req))throw fail(403,'Origin 不允许');if(method!=='GET'&&req.headers['x-am-action']!=='confirmed')throw fail(403,'操作必须由明确确认的客户端提交');
  if(url==='/api/v1/pick-directory'&&method==='POST'){
   if(process.platform!=='win32')throw fail(501,'目录选择目前仅支持 Windows');

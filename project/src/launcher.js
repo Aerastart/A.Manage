@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import http from 'node:http';
 import net from 'node:net';
+import crypto from 'node:crypto';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const host='127.0.0.1';
 const port=Number(process.env.A_MANAGE_PORT||4178);
@@ -21,12 +22,13 @@ if(await occupied()){
  console.error('A.Manage 未启动：端口 '+port+' 已被占用。请关闭占用程序或设置 A_MANAGE_PORT。不会接管现有服务。');
  process.exit(1);
 }
-const child=spawn(process.execPath,[path.join(root,'server.js')],{cwd:path.dirname(root),stdio:'inherit',windowsHide:false,env:{...process.env,A_MANAGE_HOST:host}});
+const launchProof=crypto.randomBytes(32).toString('hex');
+const child=spawn(process.execPath,[path.join(root,'server.js')],{cwd:path.dirname(root),stdio:'inherit',windowsHide:false,env:{...process.env,A_MANAGE_HOST:host,A_MANAGE_LAUNCH_PROOF:launchProof}});
 let closed=false;
 child.once('error',e=>{closed=true;console.error('A.Manage 启动失败:',e.message);process.exitCode=1});
 child.once('exit',code=>{closed=true;process.exitCode=code??1});
 const probe=()=>new Promise(resolve=>{
- const req=http.get(url+'healthz',{timeout:400},res=>{res.resume();resolve(res.statusCode===200)});
+ const req=http.get(url+'healthz',{timeout:400,headers:{'x-a-manage-launch-check':launchProof}},res=>{res.resume();resolve(res.statusCode===200&&res.headers['x-a-manage-launch-proof']===launchProof)});
  req.once('error',()=>resolve(false));req.once('timeout',()=>{req.destroy();resolve(false)});
 });
 let ready=false;
