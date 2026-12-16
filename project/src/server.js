@@ -8,8 +8,8 @@ import {fileURLToPath} from 'node:url';
 import {Registry,Runner,inspect,suggestServices,checkService,fail,sanitize,serviceCommandKey} from './core.js';
 const here=path.dirname(fileURLToPath(import.meta.url));
 const web=path.resolve(here,'../web');
-const data=await fs.realpath(process.env.A_MANAGE_DATA_DIR||here);
 if(!process.env.A_MANAGE_DATA_DIR)throw new Error('请先设置 A_MANAGE_DATA_DIR 为本项目专属数据目录');
+const data=await fs.realpath(process.env.A_MANAGE_DATA_DIR);
 const registry=new Registry(path.join(data,'registry.json'));try{await registry.load()}catch(e){throw new Error('启动阶段：读取项目登记失败：'+e.message,{cause:e})}
 const version=JSON.parse(await fs.readFile(path.resolve(here,'../package.json'),'utf8')).version;
 const runner=new Runner();
@@ -33,7 +33,7 @@ async function pickPath(directory){
 
 const host=process.env.A_MANAGE_HOST||'127.0.0.1';const port=Number(process.env.A_MANAGE_PORT||4178);
 if(host!=='127.0.0.1'&&host!=='::1')throw new Error('首期仅允许回环地址监听，远程访问需要单独安全设计');
-const operations=new Map();const inFlight=new Map();const serviceLocks=new Set();
+const batchJobs=new Map();const operations=new Map();const inFlight=new Map();const serviceLocks=new Set();
 const dataIdentity=crypto.createHash('sha256').update(process.platform==='win32'?data.toLowerCase():data).digest('hex');
 async function locked(id,fn){if(serviceLocks.has(id))throw fail(409,'服务正在操作');if(serviceLocks.size>=4)throw fail(409,'全局操作并发已达上限，请稍后重试');serviceLocks.add(id);try{return await fn()}finally{serviceLocks.delete(id)}}
 // Static assets are immutable during one server run: avoid filesystem reads on each page navigation.
@@ -60,10 +60,17 @@ const route=async(req,res)=>{
  if(url==='/api/v1/workspace'&&method==='PUT'){const result=await registry.updateWorkspace(await read(req));invalidate();return json(res,200,result)}
  if(url==='/api/v1/batch'&&method==='POST'){
  const b=await read(req);if(!['start','stop','restart'].includes(b.action)||!Array.isArray(b.services)||!b.services.length||b.services.length>200||b.services.some(s=>typeof s!=='string'))throw fail(400,'批量操作无效');
- const ids=[...new Set(b.services)];for(const id of ids)registry.find(id);
+ const ids=[...new Set(b.services)];const key=String(req.headers['idempotency-key']||'');
+ if(!/^[a-zA-Z0-9_-]{8,100}$/.test(key))throw fail(400,'缺少有效 Idempotency-Key');
+ const signature=JSON.stringify([b.action,[...ids].sort()]);
+ const prior=batchJobs.get(key);if(prior){if(prior.signature!==signature)throw fail(409,'幂等键已用于其他批量操作');return json(res,200,await prior.promise)}
+ for(const id of ids)registry.find(id);
+ if(batchJobs.size>=1000){const old=[...batchJobs].find(([,job])=>job.done);if(!old)throw fail(409,'批量任务过多');batchJobs.delete(old[0])}
+ const job={signature,done:false};job.promise=(async()=>{
  const results=new Array(ids.length);let cursor=0;
  await Promise.all(Array.from({length:Math.min(4,ids.length)},async()=>{while(cursor<ids.length){const index=cursor++,id=ids[index];try{results[index]={id,ok:true,result:await locked(id,()=>runner[b.action](registry.find(id).service))}}catch(e){results[index]={id,ok:false,error:sanitize(e.message)}}}}));
- invalidate();return json(res,200,{results});
+ invalidate();return {results};
+ })().finally(()=>{job.done=true});batchJobs.set(key,job);return json(res,200,await job.promise);
  }
  if(url==='/api/v1/projects'&&method==='GET')return json(res,200,{projects:projectsSnapshot()});
  if(url==='/api/v1/projects'&&method==='POST'){const project=await registry.add(await read(req));invalidate();return json(res,201,{project})}
