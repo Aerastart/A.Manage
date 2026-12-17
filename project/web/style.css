@@ -2,9 +2,9 @@
 :root{font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;color-scheme:dark;--bg:#101011;--side:#1b1b1c;--surface:#222223;--border:#39393b;--text:#f2f2f2;--muted:#aaa;--input:#2b2b2d;--primary:#eee;--on-primary:#171717;--selected:#414143;--shine:#ffffff12;--shadow:#0005;background:var(--bg);color:var(--text)}
 :root[data-theme=light]{color-scheme:light;--bg:#f4f4f6;--side:#e8e8ec;--surface:#fff;--border:#d5d5da;--text:#222;--muted:#62626a;--input:#f4f4f6;--primary:#344254;--on-primary:#fff;--selected:#dddde4;--shine:#fff9;--shadow:#0002}
 *{box-sizing:border-box}
-body{margin:0;min-width:320px;font-size:13px}
+body{margin:0;min-width:320px;font-size:14px;line-height:1.5}
 [hidden]{display:none!important}
-button{font:inherit;min-width:0;max-width:100%;cursor:pointer;min-height:32px;padding:6px 11px;border:1px solid var(--border);border-radius:7px;background:var(--primary);color:var(--on-primary);font-weight:600;box-shadow:inset 0 1px var(--shine)}
+button{font:inherit;font-size:13px;min-width:0;max-width:100%;cursor:pointer;min-height:32px;padding:6px 11px;border:1px solid var(--border);border-radius:7px;background:var(--primary);color:var(--on-primary);font-weight:600;box-shadow:inset 0 1px var(--shine)}
 input,select{font:inherit;min-width:0;max-width:100%;background:var(--input);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:8px}
 button.secondary,#tabs button{background:var(--input);color:var(--text)}
 button.danger{background:#432c39;color:#ffbecb;border-color:#754357}
@@ -13,8 +13,8 @@ button:hover:not(:disabled){filter:brightness(1.12)}
 :focus-visible{outline:2px solid #829bff;outline-offset:2px}
 input::placeholder,small,.muted,.hint,.subtle{color:var(--muted)}
 a{color:inherit;overflow-wrap:anywhere}
-h2{font-size:19px;margin:0 0 12px}
-h3{font-size:14px;margin:0 0 6px}
+h2{font-size:22px;margin:0 0 12px}
+h3{font-size:17px;margin:0 0 6px}
 .eyebrow{color:var(--muted);font-size:10px;letter-spacing:1px}
 .side-caption{color:var(--muted);font-size:13px;letter-spacing:.5px}
 footer{color:var(--muted);font-size:11px;margin-top:16px}
@@ -56,8 +56,7 @@ footer{color:var(--muted);font-size:11px;margin-top:16px}
 .form-row input{flex:1 1 130px}
 .search{width:210px}
 .counter{font-size:11px;background:var(--selected);padding:3px 7px;border-radius:6px}
-#projects{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:start;margin:10px 0;min-width:0}
-#taskArea .project-service-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start;margin:10px 0;min-width:0}
+#projects,.project-service-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch;margin:10px 0;min-width:0}
 .project-head>div:nth-child(2){flex:1;min-width:0}
 .project small{display:block;font-size:11px}
 .project-overview{display:flex;flex-direction:column;gap:8px;min-height:200px}
@@ -70,11 +69,12 @@ footer{color:var(--muted);font-size:11px;margin-top:16px}
 .status.running{background:#163e35;color:#8ce9bd}
 .status.failed{background:#4b2937;color:#ffafbf}
 .status.starting,.status.stopping{background:#3c3526;color:#f6d393}
-#taskArea .project-service-grid>.service:only-child{grid-column:1/-1}
-#taskArea .project-service-grid>.service{display:flex;flex-direction:column;align-items:stretch;gap:10px;min-width:0;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--bg);overflow-wrap:anywhere}
-.service .name{font-weight:700}
-.service .muted{font-size:11px;margin-top:5px}
-.service button{font-size:11px}
+.project-service-grid>.service{display:flex;flex-direction:column;align-items:stretch;gap:10px;min-width:0;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--bg);overflow-wrap:anywhere}
+.service .name{font-size:16px;font-weight:700}
+.service .muted{font-size:12px;margin-top:5px;line-height:1.55}
+.service .actions button{font-size:13px}
+.service .module-drag{align-self:flex-end;cursor:grab;font-size:12px;min-height:26px;padding:3px 8px}
+.service .module-drag:active{cursor:grabbing}
 .project-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;margin:10px 0}
 .add-service,.advanced-config{padding-top:10px;border-top:1px solid var(--border)}
 summary{cursor:pointer}
@@ -91,6 +91,6 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%;overflow:auto;bac
 #projectEntry .form-row{display:grid;grid-template-columns:minmax(0,1fr)}
 .tree-menu{position:fixed;z-index:1000;display:grid;gap:3px;padding:5px;background:var(--surface);border:1px solid var(--border);border-radius:7px;box-shadow:0 6px 18px var(--shadow)}
 .tree-menu button{text-align:left;min-width:150px}
-@container (max-width:1050px){#projects,#taskArea .project-service-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@container (max-width:560px){#projects,#taskArea .project-service-grid{grid-template-columns:minmax(0,1fr)}}
+@container (min-width:1700px){#projects,.project-service-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@container (max-width:760px){#projects,.project-service-grid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:780px){.topbar{flex-wrap:wrap}#functions{flex-basis:100%}.brand small{display:none}}
