@@ -33,10 +33,10 @@ async function pickPath(directory){
 
 const host=process.env.A_MANAGE_HOST||'127.0.0.1';const port=Number(process.env.A_MANAGE_PORT||4178);
 if(host!=='127.0.0.1'&&host!=='::1')throw new Error('首期仅允许回环地址监听，远程访问需要单独安全设计');
-const batchJobs=new Map();const operations=new Map();const inFlight=new Map();const serviceLocks=new Set();
+const batchJobs=new Map();const operations=new Map();const inFlight=new Map();const serviceLocks=new Set();const batchReservations=new Set();
 const dataIdentity=crypto.createHash('sha256').update(process.platform==='win32'?data.toLowerCase():data).digest('hex');
-async function locked(id,fn){if(serviceLocks.has(id))throw fail(409,'服务正在操作');if(serviceLocks.size>=4)throw fail(409,'全局操作并发已达上限，请稍后重试');serviceLocks.add(id);try{return await fn()}finally{serviceLocks.delete(id)}}
-// Static assets are immutable during one server run: avoid filesystem reads on each page navigation.
+async function locked(id,fn,{batch=false}={}){if(serviceLocks.has(id)||(!batch&&batchReservations.has(id)))throw fail(409,'服务正在操作');if(serviceLocks.size>=4)throw fail(409,'全局操作并发已达上限，请稍后重试');serviceLocks.add(id);try{return await fn()}finally{serviceLocks.delete(id)}}
+// Validate the allowlisted assets at startup; requests read the current files.
 for(const name of ['index.html','app.js','style.css']){try{await fs.readFile(path.join(web,name))}catch(e){throw new Error('启动阶段：加载 Web 资源 '+name+' 失败：'+e.message,{cause:e})}}
 // The registry is loaded once; snapshots are materialized only after a change, not per request.
 let snapshot=null;const invalidate=()=>{snapshot=null};const projectsSnapshot=()=>snapshot??=registry.projects.map(p=>({...p,services:p.services.map(s=>({...s,runtime:runner.state(s)}))}));
@@ -66,17 +66,19 @@ const route=async(req,res)=>{
  const prior=batchJobs.get(key);if(prior){if(prior.signature!==signature)throw fail(409,'幂等键已用于其他批量操作');return json(res,200,await prior.promise)}
  for(const id of ids)registry.find(id);
  if(batchJobs.size>=1000){const old=[...batchJobs].find(([,job])=>job.done);if(!old)throw fail(409,'批量任务过多');batchJobs.delete(old[0])}
+ if(ids.some(id=>serviceLocks.has(id)||batchReservations.has(id)))throw fail(409,'批量任务包含正在操作的服务');
+ for(const id of ids)batchReservations.add(id);
  const job={signature,done:false};job.promise=Promise.resolve().then(async()=>{
  const results=new Array(ids.length);let cursor=0;
- await Promise.all(Array.from({length:Math.min(4,ids.length)},async()=>{while(cursor<ids.length){const index=cursor++,id=ids[index];try{results[index]={id,ok:true,result:await locked(id,()=>runner[b.action](registry.find(id).service))}}catch(e){results[index]={id,ok:false,error:sanitize(e.message)}}}}));
+ await Promise.all(Array.from({length:Math.min(4,ids.length)},async()=>{while(cursor<ids.length){const index=cursor++,id=ids[index];try{results[index]={id,ok:true,result:await locked(id,()=>runner[b.action](registry.find(id).service),{batch:true})}}catch(e){results[index]={id,ok:false,error:sanitize(e.message)}}}}));
  invalidate();return {results};
- }).finally(()=>{job.done=true});batchJobs.set(key,job);return json(res,200,await job.promise);
+ }).finally(()=>{for(const id of ids)batchReservations.delete(id);job.done=true});batchJobs.set(key,job);return json(res,200,await job.promise);
  }
  if(url==='/api/v1/projects'&&method==='GET')return json(res,200,{projects:projectsSnapshot()});
  if(url==='/api/v1/projects'&&method==='POST'){const project=await registry.add(await read(req));invalidate();return json(res,201,{project})}
  let m=url.match(/^\/api\/v1\/projects\/([^/]+)\/services$/);if(m&&method==='POST'){const service=await registry.addService(m[1],await read(req));invalidate();return json(res,201,{service})}
  m=url.match(/^\/api\/v1\/projects\/([^/]+)$/);if(m&&method==='PATCH'){const b=await read(req);const project=await registry.renameProject(m[1],b.name);invalidate();return json(res,200,{project})}
- if(m&&method==='DELETE'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');const result=await registry.removeProject(m[1],current=>{for(const s of current.services)if(serviceLocks.has(s.id)||runner.live.has(s.id)||runner.pending.has(s.id)||runner.stopping.has(s.id)||runner.restarting.has(s.id))throw fail(409,'项目存在运行中或正在操作的服务，请先停止服务再取消登记')});invalidate();return json(res,200,result)}
+ if(m&&method==='DELETE'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');const result=await registry.removeProject(m[1],current=>{for(const s of current.services)if(serviceLocks.has(s.id)||batchReservations.has(s.id)||runner.live.has(s.id)||runner.pending.has(s.id)||runner.stopping.has(s.id)||runner.restarting.has(s.id))throw fail(409,'项目存在运行中或正在操作的服务，请先停止服务再取消登记')});invalidate();return json(res,200,result)}
  m=url.match(/^\/api\/v1\/services\/([^/]+)$/);if(m&&method==='PATCH')return locked(m[1],async()=>{const {service}=registry.find(m[1]);if(runner.live.has(service.id)||runner.pending.has(service.id)||runner.restarting.has(service.id)||['starting','running','stopping'].includes(runner.state(service).state))throw fail(409,'请先停止服务，再编辑启动配置');const result=await registry.updateService(m[1],await read(req));invalidate();return json(res,200,{service:result})});
  if(m&&method==='DELETE')return locked(m[1],async()=>{const {service}=registry.find(m[1]);if(runner.live.has(service.id)||runner.pending.has(service.id)||runner.restarting.has(service.id)||['starting','running','stopping'].includes(runner.state(service).state))throw fail(409,'服务仍在运行，拒绝取消登记');const result=await registry.removeService(m[1]);invalidate();return json(res,200,result)});
  m=url.match(/^\/api\/v1\/projects\/([^/]+)\/suggestions$/);if(m&&method==='GET'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');const data=await suggestServices(p.root);return json(res,200,{...data,suggestions:data.suggestions.filter(item=>!p.services.some(s=>serviceCommandKey(s)===serviceCommandKey(item)))})}
