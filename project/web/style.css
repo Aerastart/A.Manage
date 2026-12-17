@@ -56,7 +56,13 @@ footer{color:var(--muted);font-size:11px;margin-top:16px}
 .form-row input{flex:1 1 130px}
 .search{width:210px}
 .counter{font-size:11px;background:var(--selected);padding:3px 7px;border-radius:6px}
-#projects,.project-service-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch;margin:10px 0;min-width:0}
+#projects,.project-detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch;margin:10px 0;min-width:0}
+.project-detail-grid>.project{grid-column:span 2}
+.project-detail-grid>.project[data-module-count="1"]{grid-column:span 1}
+.project-service-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch;margin:10px 0;min-width:0}
+.project[data-module-count="1"] .project-service-grid{grid-template-columns:minmax(0,1fr)}
+.project-detail-grid .project-head>div:nth-child(2){flex:1 1 140px}
+.project-detail-grid .suggestions:empty{display:none}
 .project-head>div:nth-child(2){flex:1;min-width:0}
 .project small{display:block;font-size:11px}
 .project-overview{display:flex;flex-direction:column;gap:8px;min-height:200px}
@@ -91,6 +97,6 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%;overflow:auto;bac
 #projectEntry .form-row{display:grid;grid-template-columns:minmax(0,1fr)}
 .tree-menu{position:fixed;z-index:1000;display:grid;gap:3px;padding:5px;background:var(--surface);border:1px solid var(--border);border-radius:7px;box-shadow:0 6px 18px var(--shadow)}
 .tree-menu button{text-align:left;min-width:150px}
-@container (min-width:1700px){#projects,.project-service-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@container (max-width:760px){#projects,.project-service-grid{grid-template-columns:minmax(0,1fr)}}
+@container (min-width:1700px){#projects,.project-detail-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.project-detail-grid>.project[data-module-count="3"]{grid-column:span 3}.project[data-module-count="3"] .project-service-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@container (max-width:760px){#projects,.project-detail-grid,.project-service-grid{grid-template-columns:minmax(0,1fr)}.project-detail-grid>.project{grid-column:span 1}}
 @media(max-width:780px){.topbar{flex-wrap:wrap}#functions{flex-basis:100%}.brand small{display:none}}
