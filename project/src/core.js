@@ -285,7 +285,8 @@ export async function checkService(service,runner){
   const port=service.port||expected?.port;
   if(!Number.isInteger(port)||port<1||port>65535)throw fail(409,'请先配置实际占用端口');
   const input=Buffer.from(JSON.stringify({port,root,manager:process.pid,expected}),'utf8').toString('base64');
-  const script="$ErrorActionPreference='Stop'; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); $x=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+input+"'))|ConvertFrom-Json; "+String.raw`
+  const script="$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $WarningPreference='SilentlyContinue'; $VerbosePreference='SilentlyContinue'; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); $x=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+input+"'))|ConvertFrom-Json; "+String.raw`
+  try {
   $ids=@(Get-NetTCPConnection -State Listen -LocalPort $x.port -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
   if($ids.Count -ne 1){throw 'Expected exactly one listener owner'}
   $n=[int]$ids[0]; if($n -le 4 -or $n -eq $x.manager){throw 'Protected process'}
@@ -293,7 +294,7 @@ export async function checkService(service,runner){
   try {
    $null=$p.Handle
    $w=Get-CimInstance Win32_Process -Filter "ProcessId=$n"
-   $base=$x.root.TrimEnd('\','/')+'\'
+   $base=$x.root.TrimEnd([char[]]@('\','/'))+'\'
    $exe=[string]$w.ExecutablePath; $cmd=[string]$w.CommandLine
    if(!$exe -or !$cmd -or $p.ProcessName -match '^(System|Idle|svchost|services|lsass|csrss|wininit|winlogon|smss|explorer)$'){throw 'Protected or unidentified process'}
    if(!$exe.StartsWith($base,[StringComparison]::OrdinalIgnoreCase) -and $cmd.IndexOf($base,[StringComparison]::OrdinalIgnoreCase) -lt 0){throw 'No project path evidence'}
@@ -307,8 +308,9 @@ export async function checkService(service,runner){
    }
    @{pid=$n;stamp=$stamp;executable=$exe;port=$x.port}|ConvertTo-Json -Compress
   } finally {$p.Dispose()}
+  } catch { @{error=[string]$_.Exception.Message}|ConvertTo-Json -Compress }
 `;
-  let result;try{const {stdout}=await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{windowsHide:true,timeout:25000,maxBuffer:65536});result=JSON.parse(stdout)}catch(e){throw fail(409,'端口释放核查失败：'+sanitize(String(e.stderr||e.message)).slice(0,500))}
+  let result;try{const {stdout}=await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{windowsHide:true,timeout:25000,maxBuffer:65536});result=JSON.parse(stdout.trim().replace(/^\uFEFF/,''))}catch(e){throw fail(409,e.killed?'端口核查超时，请重试':'PowerShell 执行失败或返回格式异常，请检查 Windows 权限及 PowerShell 环境')}if(result.error){const reasons={'Expected exactly one listener owner':'未找到唯一监听进程，端口可能已释放或存在多个占用者','Protected process':'禁止结束受保护进程','Protected or unidentified process':'进程受保护或无法读取身份','No project path evidence':'无法确认监听进程与项目路径关联','Manager ancestor protected':'禁止结束管理器上级进程','Listener identity changed':'监听进程身份已变化，请重新核查','Listener changed':'监听状态已变化，请重新核查','Process exit timeout':'进程退出超时'};throw fail(409,'端口释放核查失败：'+(reasons[result.error]||sanitize(String(result.error)).slice(0,300)))}
   if(expected){const rows=await windowsListeners();if(!rows||rows.some(r=>r.port===port)||await portBusy(port))throw fail(409,'端口仍占用或无法核实释放');}
   return result;
  }
