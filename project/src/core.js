@@ -297,7 +297,9 @@ export async function checkService(service,runner){
    $base=$x.root.TrimEnd([char[]]@('\','/'))+'\'
    $exe=[string]$w.ExecutablePath; $cmd=[string]$w.CommandLine
    if(!$exe -or !$cmd -or $p.ProcessName -match '^(System|Idle|svchost|services|lsass|csrss|wininit|winlogon|smss|explorer)$'){throw 'Protected or unidentified process'}
-   if(!$exe.StartsWith($base,[StringComparison]::OrdinalIgnoreCase) -and $cmd.IndexOf($base,[StringComparison]::OrdinalIgnoreCase) -lt 0){throw 'No project path evidence'}
+   $base=$base.Replace('/','\'); $normalizedExe=$exe.Replace('/','\'); $normalizedCmd=$cmd.Replace('/','\')
+   $associated=$normalizedExe.StartsWith($base,[StringComparison]::OrdinalIgnoreCase) -or $normalizedCmd.IndexOf($base,[StringComparison]::OrdinalIgnoreCase) -ge 0
+   if(!$associated -and $x.expected -and !$x.expected.manualConfirmed){throw 'No project path evidence'}
    $a=[int]$x.manager; for($i=0;$i -lt 64 -and $a -gt 0;$i++){if($a -eq $n){throw 'Manager ancestor protected'};$parent=Get-CimInstance Win32_Process -Filter "ProcessId=$a";if(!$parent){break};$a=[int]$parent.ParentProcessId}
    $stamp=$p.StartTime.ToUniversalTime().Ticks.ToString()
    if($x.expected){
@@ -306,7 +308,7 @@ export async function checkService(service,runner){
     if($again.Count -ne 1 -or $again[0] -ne $n -or $p.HasExited){throw 'Listener changed'}
     $p.Kill();if(!$p.WaitForExit(10000)){throw 'Process exit timeout'}
    }
-   @{pid=$n;stamp=$stamp;executable=$exe;port=$x.port}|ConvertTo-Json -Compress
+   @{pid=$n;stamp=$stamp;executable=$exe;port=$x.port;associated=$associated;name=$p.ProcessName}|ConvertTo-Json -Compress
   } finally {$p.Dispose()}
   } catch { @{error=[string]$_.Exception.Message}|ConvertTo-Json -Compress }
 `;
