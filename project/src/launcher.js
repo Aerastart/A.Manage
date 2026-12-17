@@ -32,24 +32,39 @@ function openBrowser(){
   browser.unref();
  }else console.log('请在浏览器打开：'+url);
 }
-const existing=()=>new Promise(resolve=>{
- const req=http.get(url+'healthz',{timeout:1500},res=>{
+const health=(candidate)=>new Promise(resolve=>{
+ const req=http.get('http://'+host+':'+candidate+'/healthz',{timeout:1200},res=>{
   let body='';res.setEncoding('utf8');
-  res.on('data',chunk=>{body+=chunk;if(body.length>4096){req.destroy();resolve(false)}});
-  res.on('error',()=>resolve(false));
-  res.on('end',()=>{try{const info=JSON.parse(body);resolve(res.statusCode===200&&info.application==='A.Manage'&&info.mode==='local-development'&&info.status==='ok'&&info.version===version&&info.dataIdentity===dataIdentity)}catch{resolve(false)}});
+  res.on('data',chunk=>{body+=chunk;if(body.length>4096){req.destroy();resolve(null)}});
+  res.on('error',()=>resolve(null));
+  res.on('end',()=>{try{const info=JSON.parse(body);resolve(res.statusCode===200&&info.application==='A.Manage'&&info.mode==='local-development'&&info.status==='ok'?info:null)}catch{resolve(null)}});
  });
- req.on('error',()=>resolve(false));req.on('timeout',()=>{req.destroy();resolve(false)});
+ req.on('error',()=>resolve(null));req.on('timeout',()=>{req.destroy();resolve(null)});
 });
-// Search existing compatible instances before selecting any free fallback.
+const compatible=info=>info?.version===version&&info?.dataIdentity===dataIdentity;
+const existing=async()=>compatible(await health(port));
 const requestedPort=port;
-let reused=false,free=null;
-for(const candidate of [requestedPort,...Array.from({length:100},(_,i)=>4101+i).filter(n=>n!==requestedPort)]){
- port=candidate;url='http://'+host+':'+port+'/';
- if(await occupied(port)){if(await existing()){reused=true;break}}
- else if(free===null)free=port;
+const candidates=[requestedPort,...Array.from({length:100},(_,i)=>4101+i).filter(n=>n!==requestedPort)];
+const results=[];
+console.log('正在检查本机 A.Manage 实例及可用端口…');
+for(let i=0;i<candidates.length;i+=16){
+ const chunk=await Promise.all(candidates.slice(i,i+16).map(async candidate=>{
+  const busy=await occupied(candidate);return {candidate,busy,info:busy?await health(candidate):null};
+ }));
+ results.push(...chunk);
+ if(chunk.some(x=>compatible(x.info)))break;
 }
-if(!reused){if(free===null)throw Error('A.Manage 保留端口范围 4101–4200 已占用');port=free;url='http://'+host+':'+port+'/';if(port!==requestedPort)console.warn('原端口 '+requestedPort+' 不可复用，改用 '+port+'，不结束其他进程。')}
+const match=results.find(x=>compatible(x.info));
+if(match)port=match.candidate;
+else{
+ const uncertain=results.find(x=>x.info&&(!x.info.dataIdentity||x.info.dataIdentity===dataIdentity));
+ if(uncertain)throw Error('发现旧版或不兼容 A.Manage 实例，端口 '+uncertain.candidate+'。请先核对原窗口，不会启动第二个实例或结束进程。');
+ const free=results.find(x=>!x.busy);
+ if(!free)throw Error('A.Manage 无可用端口');
+ port=free.candidate;
+ if(port!==requestedPort)console.warn('原端口 '+requestedPort+' 不可用，改用 '+port);
+}
+url='http://'+host+':'+port+'/';
 if(await occupied(port)){
  if(await existing()){
   console.log('A.Manage 已运行，直接打开现有页面。');
@@ -64,7 +79,7 @@ let closed=false;
 child.once('error',e=>{closed=true;console.error('A.Manage 启动失败:',e.message);process.exitCode=1});
 child.once('exit',(code,signal)=>{closed=true;process.exitCode=code??1;if(code!==0)console.error('Web 服务退出：'+String(code??signal))});
 const ready=await new Promise(resolve=>{
- const timer=setTimeout(()=>finish(false),10000);
+ const timer=setTimeout(()=>finish(false),20000);
  function finish(value){clearTimeout(timer);child.off('message',onMessage);child.off('exit',onExit);child.off('error',onExit);resolve(value)}
  function onMessage(message){if(message?.type==='am-ready'&&message.port===port)finish(true)}
  function onExit(){finish(false)}
