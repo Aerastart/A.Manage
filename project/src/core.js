@@ -277,3 +277,38 @@ export async function checkService(service,runner){
  const health=state.state==='failed'?'failed':state.state==='stopped'?'stopped':state.state==='unknown'?'unknown':state.state==='running'?(number?(reachable?(webUrl?'healthy':'unknown'):'degraded'):'running-no-port'):'starting';
  return {serviceId:service.id,process:state,port:{number,reachable,ownership,source:service.port?'configured':state.detectedPort?'output':'unknown'},network:{addresses,configuredPort:service.port||null,detectedPort:state.detectedPort||null},webUrl,candidateUrl:null,health,checkedAt:new Date().toISOString(),note:reachable&&!webUrl?(ownership==='verified-direct'?'已确认直接监听进程，但未确认 HTTP 入口':'端口可达，监听进程归属未确认，不提供访问链接'):null};
 }
+
+
+ // Explicit, user-confirmed release of a project-associated listener; not automatic adoption.
+ export async function projectPortRelease(service,root,expected=null){
+  if(process.platform!=='win32')throw fail(501,'端口释放仅支持 Windows');
+  const port=service.port||expected?.port;
+  if(!Number.isInteger(port)||port<1||port>65535)throw fail(409,'请先配置实际占用端口');
+  const input=Buffer.from(JSON.stringify({port,root,manager:process.pid,expected}),'utf8').toString('base64');
+  const script="$ErrorActionPreference='Stop'; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); $x=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+input+"'))|ConvertFrom-Json; "+String.raw`
+  $ids=@(Get-NetTCPConnection -State Listen -LocalPort $x.port -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
+  if($ids.Count -ne 1){throw 'Expected exactly one listener owner'}
+  $n=[int]$ids[0]; if($n -le 4 -or $n -eq $x.manager){throw 'Protected process'}
+  $p=Get-Process -Id $n -ErrorAction Stop
+  try {
+   $null=$p.Handle
+   $w=Get-CimInstance Win32_Process -Filter "ProcessId=$n"
+   $base=$x.root.TrimEnd('\','/')+'\'
+   $exe=[string]$w.ExecutablePath; $cmd=[string]$w.CommandLine
+   if(!$exe -or !$cmd -or $p.ProcessName -match '^(System|Idle|svchost|services|lsass|csrss|wininit|winlogon|smss|explorer)$'){throw 'Protected or unidentified process'}
+   if(!$exe.StartsWith($base,[StringComparison]::OrdinalIgnoreCase) -and $cmd.IndexOf($base,[StringComparison]::OrdinalIgnoreCase) -lt 0){throw 'No project path evidence'}
+   $a=[int]$x.manager; for($i=0;$i -lt 64 -and $a -gt 0;$i++){if($a -eq $n){throw 'Manager ancestor protected'};$parent=Get-CimInstance Win32_Process -Filter "ProcessId=$a";if(!$parent){break};$a=[int]$parent.ParentProcessId}
+   $stamp=$p.StartTime.ToUniversalTime().Ticks.ToString()
+   if($x.expected){
+    if($x.expected.pid -ne $n -or $x.expected.stamp -ne $stamp -or $x.expected.executable -ne $exe){throw 'Listener identity changed'}
+    $again=@(Get-NetTCPConnection -State Listen -LocalPort $x.port -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
+    if($again.Count -ne 1 -or $again[0] -ne $n -or $p.HasExited){throw 'Listener changed'}
+    $p.Kill();if(!$p.WaitForExit(10000)){throw 'Process exit timeout'}
+   }
+   @{pid=$n;stamp=$stamp;executable=$exe;port=$x.port}|ConvertTo-Json -Compress
+  } finally {$p.Dispose()}
+`;
+  let result;try{const {stdout}=await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{windowsHide:true,timeout:25000,maxBuffer:65536});result=JSON.parse(stdout)}catch(e){throw fail(409,'端口释放核查失败：'+sanitize(String(e.stderr||e.message)).slice(0,500))}
+  if(expected){const rows=await windowsListeners();if(!rows||rows.some(r=>r.port===port)||await portBusy(port))throw fail(409,'端口仍占用或无法核实释放');}
+  return result;
+ }
