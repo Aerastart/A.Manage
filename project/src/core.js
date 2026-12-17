@@ -236,7 +236,8 @@ export class Runner {
   try{
    if(!item.child.kill('SIGTERM')&&this.live.get(s.id)===item)throw fail(409,'停止信号发送失败');
    if(this.live.get(s.id)===item)this.emit({type:'state',serviceId:s.id,state:'stopping'});
-   await this.waitForClose(s.id,item);
+   const knownPorts=[...new Set([s.port,item.detectedPort,...(item.network||[]).map(n=>n.port)].filter(Boolean))];await this.waitForClose(s.id,item);
+   for(const port of knownPorts){const listeners=await windowsListeners();if(await portBusy(port)||listeners?.some(r=>r.port===port)){this.portObservations.set(s.id,{port,busy:true});this.emit({type:'state',serviceId:s.id});throw fail(409,'直接进程已退出，但端口 '+port+' 仍占用，不能确认服务完全停止')}}
    return {state:'stopped'};
   }catch(e){if(this.live.get(s.id)===item){item.state=item.child.killed?'unknown':'running';item.lastError=e.message;this.emit({type:'state',serviceId:s.id,state:item.state})}throw e}finally{this.stopping.delete(s.id)}
  }
