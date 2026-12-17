@@ -1,4 +1,5 @@
 import http from 'node:http';
+import net from 'node:net';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import path from 'node:path';
@@ -10,6 +11,18 @@ const here=path.dirname(fileURLToPath(import.meta.url));
 const web=path.resolve(here,'../web');
 if(!process.env.A_MANAGE_DATA_DIR)throw new Error('请先设置 A_MANAGE_DATA_DIR 为本项目专属数据目录');
 const data=await fs.realpath(process.env.A_MANAGE_DATA_DIR);
+// Windows named pipe: kernel-owned lifetime lock, no disk lock file.
+const dataIdentity=crypto.createHash('sha256').update(process.platform==='win32'?data.toLowerCase():data).digest('hex');
+const instanceGuard=process.platform==='win32'?net.createServer(socket=>socket.destroy()):null;
+if(instanceGuard){
+ const pipe=String.raw`\\.\pipe\A.Manage-`+dataIdentity;
+ await new Promise((resolve,reject)=>{
+  instanceGuard.once('error',reject);
+  instanceGuard.listen(pipe,()=>{instanceGuard.removeListener('error',reject);resolve()});
+ }).catch(e=>{throw new Error('启动阶段：数据目录实例锁获取失败，可能已有 Manage 实例：'+e.code,{cause:e})});
+ instanceGuard.on('error',e=>{console.error('实例锁异常：'+e.message);process.exit(1)});
+ instanceGuard.unref();
+}
 const registry=new Registry(path.join(data,'registry.json'));try{await registry.load()}catch(e){throw new Error('启动阶段：读取项目登记失败：'+e.message,{cause:e})}
 const version=JSON.parse(await fs.readFile(path.resolve(here,'../package.json'),'utf8')).version;
 const runner=new Runner();
@@ -34,7 +47,7 @@ async function pickPath(directory){
 const host=process.env.A_MANAGE_HOST||'127.0.0.1';const port=Number(process.env.A_MANAGE_PORT||4178);
 if(host!=='127.0.0.1'&&host!=='::1')throw new Error('首期仅允许回环地址监听，远程访问需要单独安全设计');
 const batchJobs=new Map();const operations=new Map();const inFlight=new Map();const serviceLocks=new Set();const batchReservations=new Set();
-const dataIdentity=crypto.createHash('sha256').update(process.platform==='win32'?data.toLowerCase():data).digest('hex');
+
 async function locked(id,fn,{batch=false}={}){if(serviceLocks.has(id)||(!batch&&batchReservations.size>0))throw fail(409,'服务正在操作');if(serviceLocks.size>=4)throw fail(409,'全局操作并发已达上限，请稍后重试');serviceLocks.add(id);try{return await fn()}finally{serviceLocks.delete(id)}}
 // Validate the allowlisted assets at startup; requests read the current files.
 for(const name of ['index.html','app.js','style.css']){try{await fs.readFile(path.join(web,name))}catch(e){throw new Error('启动阶段：加载 Web 资源 '+name+' 失败：'+e.message,{cause:e})}}
@@ -100,7 +113,8 @@ const route=async(req,res)=>{
 };
 if(!Number.isInteger(port)||port<1||port>65535)throw Error('无效监听端口');
 const server=http.createServer((req,res)=>{route(req,res).catch(e=>{if(!res.headersSent)json(res,e.status||500,{error:sanitize(e.message||'内部错误')});else res.end()})});
-server.on('error',e=>{console.error('启动阶段：HTTP 监听失败：'+e.message);process.exitCode=1;if(process.connected)process.disconnect()});
+server.on('close',()=>instanceGuard?.close());
+server.on('error',e=>{instanceGuard?.close();console.error('启动阶段：HTTP 监听失败：'+e.message);process.exitCode=1;if(process.connected)process.disconnect()});
 server.listen(port,host,()=>{
  if(process.connected)process.send({type:'am-ready',port});
  console.log('A.Manage Web: http://'+host+':'+port);
