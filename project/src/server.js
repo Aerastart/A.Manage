@@ -52,6 +52,12 @@ async function locked(id,fn,{batch=false}={}){if(serviceLocks.has(id)||(!batch&&
 // Validate the allowlisted assets at startup; requests read the current files.
 for(const name of ['index.html','app.js','style.css']){try{await fs.readFile(path.join(web,name))}catch(e){throw new Error('启动阶段：加载 Web 资源 '+name+' 失败：'+e.message,{cause:e})}}
 // The registry is loaded once; snapshots are materialized only after a change, not per request.
+let portRefresh=null;
+function refreshPortObservations(){
+ if(portRefresh)return portRefresh;
+ portRefresh=runner.observePorts(registry.projects.flatMap(p=>p.services)).finally(()=>{portRefresh=null});
+ return portRefresh;
+}
 let snapshot=null;const invalidate=()=>{snapshot=null};const projectsSnapshot=()=>snapshot??=registry.projects.map(p=>({...p,services:p.services.map(s=>({...s,runtime:runner.state(s)}))}));
 runner.subscribers.add(e=>{if(e.type==='state'||e.type==='port')invalidate()});
 const json=(res,status,obj)=>{res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(JSON.stringify(obj))};
@@ -88,7 +94,7 @@ const route=async(req,res)=>{
  invalidate();return {results};
  }).finally(()=>{for(const id of ids)batchReservations.delete(id);job.done=true});batchJobs.set(key,job);return json(res,200,await job.promise);
  }
- if(url==='/api/v1/projects'&&method==='GET'){await runner.observePorts(registry.projects.flatMap(p=>p.services));return json(res,200,{projects:projectsSnapshot()})}
+ if(url==='/api/v1/projects'&&method==='GET'){await refreshPortObservations();return json(res,200,{projects:projectsSnapshot()})}
  if(url==='/api/v1/projects'&&method==='POST'){const project=await registry.add(await read(req));invalidate();return json(res,201,{project})}
  let m=url.match(/^\/api\/v1\/projects\/([^/]+)\/services$/);if(m&&method==='POST'){const service=await registry.addService(m[1],await read(req));invalidate();return json(res,201,{service})}
  m=url.match(/^\/api\/v1\/projects\/([^/]+)$/);if(m&&method==='PATCH'){const b=await read(req);const project=await registry.renameProject(m[1],b.name);invalidate();return json(res,200,{project})}
@@ -98,7 +104,7 @@ const route=async(req,res)=>{
  m=url.match(/^\/api\/v1\/projects\/([^/]+)\/suggestions$/);if(m&&method==='GET'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');const data=await suggestServices(p.root);return json(res,200,{...data,suggestions:data.suggestions.filter(item=>!p.services.some(s=>serviceCommandKey(s)===serviceCommandKey(item)))})}
  m=url.match(/^\/api\/v1\/projects\/([^/]+)\/scan$/);if(m&&method==='POST'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');return json(res,200,{report:await inspect(p.root)})}
  m=url.match(/^\/api\/v1\/services\/([^/]+)\/(logs|check)$/);if(m&&method==='GET'){const {service}=registry.find(m[1]);return json(res,200,m[2]==='logs'?{logs:runner.logs(service)}:{check:await checkService(service,runner)})}
- m=url.match(/^\/api\/v1\/services\/([^/]+)\/release-port$/);if(m&&(method==='GET'||method==='POST'))return locked(m[1],async()=>{const {service}=registry.find(m[1]);const project=registry.projects.find(p=>p.services.some(x=>x.id===service.id));if(runner.pending.has(service.id)||runner.stopping.has(service.id)||runner.restarting.has(service.id))throw fail(409,'服务正在操作');const port=service.port||runner.state(service).detectedPort;if(!port)throw fail(409,'请先配置实际占用端口');if(registry.projects.some(p=>p.services.some(x=>x.id!==service.id&&(x.port===port||runner.state(x).network?.some(n=>n.port===port)))))throw fail(409,'端口与其他登记服务冲突');const expected=method==='POST'?await read(req):null;if(method==='POST'&&(!expected||expected.port!==port||!Number.isInteger(expected.pid)||typeof expected.stamp!=='string'||typeof expected.executable!=='string'||typeof expected.manualConfirmed!=='boolean'))throw fail(400,'需要确认监听进程身份');if(expected&&[...runner.live].some(([id,item])=>id!==service.id&&item.child.pid===expected.pid))throw fail(409,'监听进程属于其他受控服务');const result=await projectPortRelease({...service,port},project.root,expected);if(expected){await runner.observePorts(registry.projects.flatMap(p=>p.services));invalidate()}return json(res,200,{result})});
+ m=url.match(/^\/api\/v1\/services\/([^/]+)\/release-port$/);if(m&&(method==='GET'||method==='POST'))return locked(m[1],async()=>{const {service}=registry.find(m[1]);const project=registry.projects.find(p=>p.services.some(x=>x.id===service.id));if(runner.pending.has(service.id)||runner.stopping.has(service.id)||runner.restarting.has(service.id))throw fail(409,'服务正在操作');const port=service.port||runner.state(service).detectedPort;if(!port)throw fail(409,'请先配置实际占用端口');if(registry.projects.some(p=>p.services.some(x=>x.id!==service.id&&(x.port===port||runner.state(x).network?.some(n=>n.port===port)))))throw fail(409,'端口与其他登记服务冲突');const expected=method==='POST'?await read(req):null;if(method==='POST'&&(!expected||expected.port!==port||!Number.isInteger(expected.pid)||typeof expected.stamp!=='string'||typeof expected.executable!=='string'||typeof expected.manualConfirmed!=='boolean'))throw fail(400,'需要确认监听进程身份');if(expected&&[...runner.live].some(([id,item])=>id!==service.id&&item.child.pid===expected.pid))throw fail(409,'监听进程属于其他受控服务');const result=await projectPortRelease({...service,port},project.root,expected);if(expected){if(portRefresh)await portRefresh;await refreshPortObservations();invalidate()}return json(res,200,{result})});
  m=url.match(/^\/api\/v1\/services\/([^/]+)\/operations$/);if(m&&method==='POST'){const b=await read(req);if(!['start','stop','restart'].includes(b.action))throw fail(400,'无效操作');const key=String(req.headers['idempotency-key']||'');if(!/^[a-zA-Z0-9_-]{8,100}$/.test(key))throw fail(400,'缺少有效 Idempotency-Key');const scope=m[1]+':'+key;
  const existing=operations.get(scope);if(existing){if(existing.action!==b.action)throw fail(409,'幂等键已用于其他操作');return json(res,200,existing)}
  const pending=inFlight.get(scope);if(pending){if(pending.action!==b.action)throw fail(409,'幂等键已用于其他操作');return json(res,202,await pending.promise)}
