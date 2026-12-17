@@ -35,7 +35,7 @@ const host=process.env.A_MANAGE_HOST||'127.0.0.1';const port=Number(process.env.
 if(host!=='127.0.0.1'&&host!=='::1')throw new Error('首期仅允许回环地址监听，远程访问需要单独安全设计');
 const batchJobs=new Map();const operations=new Map();const inFlight=new Map();const serviceLocks=new Set();const batchReservations=new Set();
 const dataIdentity=crypto.createHash('sha256').update(process.platform==='win32'?data.toLowerCase():data).digest('hex');
-async function locked(id,fn,{batch=false}={}){if(serviceLocks.has(id)||(!batch&&batchReservations.has(id)))throw fail(409,'服务正在操作');if(serviceLocks.size>=4)throw fail(409,'全局操作并发已达上限，请稍后重试');serviceLocks.add(id);try{return await fn()}finally{serviceLocks.delete(id)}}
+async function locked(id,fn,{batch=false}={}){if(serviceLocks.has(id)||(!batch&&batchReservations.size>0))throw fail(409,'服务正在操作');if(serviceLocks.size>=4)throw fail(409,'全局操作并发已达上限，请稍后重试');serviceLocks.add(id);try{return await fn()}finally{serviceLocks.delete(id)}}
 // Validate the allowlisted assets at startup; requests read the current files.
 for(const name of ['index.html','app.js','style.css']){try{await fs.readFile(path.join(web,name))}catch(e){throw new Error('启动阶段：加载 Web 资源 '+name+' 失败：'+e.message,{cause:e})}}
 // The registry is loaded once; snapshots are materialized only after a change, not per request.
@@ -67,6 +67,7 @@ const route=async(req,res)=>{
  for(const id of ids)registry.find(id);
  if(batchJobs.size>=1000){const old=[...batchJobs].find(([,job])=>job.done);if(!old)throw fail(409,'批量任务过多');batchJobs.delete(old[0])}
  if(ids.some(id=>serviceLocks.has(id)||batchReservations.has(id)))throw fail(409,'批量任务包含正在操作的服务');
+ if(batchReservations.size||serviceLocks.size)throw fail(409,'已有操作正在执行，请完成后再提交批量任务');
  for(const id of ids)batchReservations.add(id);
  const job={signature,done:false};job.promise=Promise.resolve().then(async()=>{
  const results=new Array(ids.length);let cursor=0;
