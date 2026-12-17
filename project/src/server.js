@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {promises as fs} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {Registry,Runner,inspect,suggestServices,checkService,fail,sanitize,serviceCommandKey} from './core.js';
+import {Registry,Runner,inspect,suggestServices,checkService,fail,sanitize,serviceCommandKey,projectPortRelease} from './core.js';
 const here=path.dirname(fileURLToPath(import.meta.url));
 const web=path.resolve(here,'../web');
 if(!process.env.A_MANAGE_DATA_DIR)throw new Error('请先设置 A_MANAGE_DATA_DIR 为本项目专属数据目录');
@@ -85,6 +85,7 @@ const route=async(req,res)=>{
  m=url.match(/^\/api\/v1\/projects\/([^/]+)\/suggestions$/);if(m&&method==='GET'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');const data=await suggestServices(p.root);return json(res,200,{...data,suggestions:data.suggestions.filter(item=>!p.services.some(s=>serviceCommandKey(s)===serviceCommandKey(item)))})}
  m=url.match(/^\/api\/v1\/projects\/([^/]+)\/scan$/);if(m&&method==='POST'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');return json(res,200,{report:await inspect(p.root)})}
  m=url.match(/^\/api\/v1\/services\/([^/]+)\/(logs|check)$/);if(m&&method==='GET'){const {service}=registry.find(m[1]);return json(res,200,m[2]==='logs'?{logs:runner.logs(service)}:{check:await checkService(service,runner)})}
+ m=url.match(/^\/api\/v1\/services\/([^/]+)\/release-port$/);if(m&&(method==='GET'||method==='POST'))return locked(m[1],async()=>{const {service}=registry.find(m[1]);const project=registry.projects.find(p=>p.services.some(x=>x.id===service.id));if(runner.live.has(service.id))throw fail(409,'当前受控服务请使用停止操作');const port=service.port||runner.state(service).detectedPort;if(!port)throw fail(409,'请先配置实际占用端口');if(registry.projects.some(p=>p.services.some(x=>x.id!==service.id&&(x.port===port||runner.state(x).network?.some(n=>n.port===port)))))throw fail(409,'端口与其他登记服务冲突');const expected=method==='POST'?await read(req):null;if(method==='POST'&&(!expected||expected.port!==port||!Number.isInteger(expected.pid)||typeof expected.stamp!=='string'||typeof expected.executable!=='string'))throw fail(400,'需要确认监听进程身份');const result=await projectPortRelease({...service,port},project.root,expected);if(expected){await runner.observePorts(registry.projects.flatMap(p=>p.services));invalidate()}return json(res,200,{result})});
  m=url.match(/^\/api\/v1\/services\/([^/]+)\/operations$/);if(m&&method==='POST'){const b=await read(req);if(!['start','stop','restart'].includes(b.action))throw fail(400,'无效操作');const key=String(req.headers['idempotency-key']||'');if(!/^[a-zA-Z0-9_-]{8,100}$/.test(key))throw fail(400,'缺少有效 Idempotency-Key');const scope=m[1]+':'+key;
  const existing=operations.get(scope);if(existing){if(existing.action!==b.action)throw fail(409,'幂等键已用于其他操作');return json(res,200,existing)}
  const pending=inFlight.get(scope);if(pending){if(pending.action!==b.action)throw fail(409,'幂等键已用于其他操作');return json(res,202,await pending.promise)}
