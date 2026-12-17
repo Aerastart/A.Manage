@@ -75,7 +75,7 @@ const route=async(req,res)=>{
  invalidate();return {results};
  }).finally(()=>{for(const id of ids)batchReservations.delete(id);job.done=true});batchJobs.set(key,job);return json(res,200,await job.promise);
  }
- if(url==='/api/v1/projects'&&method==='GET')return json(res,200,{projects:projectsSnapshot()});
+ if(url==='/api/v1/projects'&&method==='GET'){await runner.observePorts(registry.projects.flatMap(p=>p.services));return json(res,200,{projects:projectsSnapshot()})}
  if(url==='/api/v1/projects'&&method==='POST'){const project=await registry.add(await read(req));invalidate();return json(res,201,{project})}
  let m=url.match(/^\/api\/v1\/projects\/([^/]+)\/services$/);if(m&&method==='POST'){const service=await registry.addService(m[1],await read(req));invalidate();return json(res,201,{service})}
  m=url.match(/^\/api\/v1\/projects\/([^/]+)$/);if(m&&method==='PATCH'){const b=await read(req);const project=await registry.renameProject(m[1],b.name);invalidate();return json(res,200,{project})}
