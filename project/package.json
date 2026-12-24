@@ -8,8 +8,8 @@
   },
   "scripts": {
     "start": "node src/launcher.js",
-    "check": "node --check src/server.js && node --check src/core.js && node --check web/app.js && node --check src/launcher.js",
-    "test": "node --test tests/*.test.js",
+    "check": "node --check src/server.js && node --check src/core.js && node --check web/app.js && node --check src/launcher.js && node --check modules/code-scan/service.js",
+    "test": "node --test tests/*.test.js modules/code-scan/tests/*.test.js",
     "launch": "node src/launcher.js"
   }
 }

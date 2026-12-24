@@ -1,0 +1,10 @@
+{
+  "name": "code-scan",
+  "service": "service.js",
+  "exports": [
+    "createCodeScan"
+  ],
+  "tests": [
+    "tests/contract.test.js"
+  ]
+}
