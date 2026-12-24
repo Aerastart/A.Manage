@@ -1,0 +1,185 @@
+import {spawn,execFile} from 'node:child_process';
+import path from 'node:path';
+import net from 'node:net';
+import http from 'node:http';
+import {promisify} from 'node:util';
+import {sanitize,fail} from '../../src/shared.js';
+// Minimal inherited environment: never pass unrelated project credentials into managed children.
+export function childEnvironment(source=process.env){
+ const allow=['SystemRoot','WINDIR','ComSpec','PATH','PATHEXT','TEMP','TMP','USERPROFILE','HOMEDRIVE','HOMEPATH','APPDATA','LOCALAPPDATA','PROGRAMFILES','PROGRAMFILES(X86)','PROGRAMW6432','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS','LANG','LC_ALL'];
+ const env={};for(const key of allow){const actual=Object.keys(source).find(k=>k.toUpperCase()===key.toUpperCase());if(actual&&typeof source[actual]==='string')env[actual]=source[actual]}
+ const pathKey=Object.keys(env).find(k=>k.toUpperCase()==='PATH')||'PATH';
+ env[pathKey]=[path.dirname(process.execPath),env[pathKey]||''].filter(Boolean).join(path.delimiter);
+ return env;
+}
+export function serviceCommandKey(service,platform=process.platform){
+ let {cwd,executable,args}=service;
+ if(platform==='win32'){
+  if(/^(?:cmd|cmd\.exe)$/i.test(path.win32.basename(executable))&&args.length>=3&&args[0].toLowerCase()==='/d'&&args[1].toLowerCase()==='/c'&&/\.(cmd|bat)$/i.test(args[2])){executable=args[2];args=args.slice(3)}
+  cwd=path.win32.normalize(cwd).toLowerCase();executable=path.win32.normalize(executable).toLowerCase();
+ }
+ return JSON.stringify([cwd,executable,args]);
+}
+export function launchCommand(service,platform=process.platform){
+ const {executable,args}=service;
+ if(platform!=='win32')return {executable,args,windowsVerbatimArguments:false};
+ const cmd=/^(?:cmd|cmd\.exe)$/i.test(path.win32.basename(executable));
+ const batch=/\.(cmd|bat)$/i.test(executable);
+ const wrapped=cmd&&args.length>=3&&args[0].toLowerCase()==='/d'&&args[1].toLowerCase()==='/c';
+ if(batch||wrapped){
+  const tokens=batch?[executable,...args]:args.slice(2);
+  if(tokens.some(t=>/["%!?&|<>^\r\n\0]/.test(t)))throw fail(400,'批处理参数包含不支持的特殊字符，请使用明确的启动脚本');
+  const command=tokens.map(t=>'"'+t+'"').join(' ');
+  return {executable:process.env.ComSpec||'cmd.exe',args:['/d','/s','/c','"'+command+'"'],windowsVerbatimArguments:true};
+ }
+ return {executable,args,windowsVerbatimArguments:false};
+}
+export class Runner {
+ constructor(){this.live=new Map();this.history=new Map();this.subscribers=new Set();this.pending=new Set();this.stopping=new Set();this.restarting=new Set();this.portObservations=new Map()}
+ emit(event){const safe={...event,at:new Date().toISOString()};if(safe.line)safe.line=sanitize(safe.line);for(const cb of this.subscribers)cb(safe)}
+ async observePorts(services){const listeners=await windowsListeners();for(const s of services){const item=this.live.get(s.id);if(!item)continue;const rows=item.child.exitCode===null&&!item.child.killed&&listeners?listeners.filter(r=>r.pid===item.child.pid):[];const network=rows.map(({address,port})=>({address,port}));if(JSON.stringify(item.network||[])!==JSON.stringify(network)){item.network=network;this.emit({type:'state',serviceId:s.id})}}const ports=new Map();const numbers=[...new Set(services.flatMap(s=>[s.port,this.history.get(s.id)?.detectedPort,...(this.history.get(s.id)?.network||[]).map(n=>n.port)]).filter(Boolean))];for(let i=0;i<numbers.length;i+=16)await Promise.all(numbers.slice(i,i+16).map(async port=>ports.set(port,Boolean(listeners?.some(r=>r.port===port))||await portBusy(port))));for(const s of services){const candidates=[...new Set([s.port,this.history.get(s.id)?.detectedPort,...(this.history.get(s.id)?.network||[]).map(n=>n.port)].filter(Boolean))];const port=candidates.find(n=>ports.get(n))||candidates[0];const next=port?{port,busy:ports.get(port)}:null;const old=this.portObservations.get(s.id);if(next)this.portObservations.set(s.id,next);else this.portObservations.delete(s.id);if(JSON.stringify(old??null)!==JSON.stringify(next))this.emit({type:'state',serviceId:s.id})}const ids=new Set(services.map(s=>s.id));for(const id of this.portObservations.keys())if(!ids.has(id))this.portObservations.delete(id)}
+ state(s){const p=this.live.get(s.id);return p?{state:p.state,pid:p.child.pid,startedAt:p.startedAt,exitCode:p.exitCode,detectedPort:p.detectedPort,lastError:p.lastError,readiness:p.readiness||'unverified',network:p.network||[],ownership:p.child.exitCode===null&&!p.child.killed?'current-handle':'unverified'}:(()=>{const h=this.history.get(s.id);const observation=this.portObservations.get(s.id);if(observation?.busy)return {state:'unknown',portOccupied:true,detectedPort:observation.port,reason:'端口已占用，进程归属未确认'};if(!h)return {state:'unknown',reason:'当前管理器实例没有该服务的进程句柄'};const {lines,...state}=h;return state})()}
+ logs(s){return this.live.get(s.id)?.lines||this.history.get(s.id)?.lines||[]}
+ async start(s,{internalRestart=false}={}){if((this.restarting.has(s.id)&&!internalRestart)||this.pending.has(s.id)||this.stopping.has(s.id)||this.live.has(s.id))throw fail(409,'服务已启动或正在操作');this.pending.add(s.id);try{if(this.state(s).state==='unknown'&&!s.port&&this.history.has(s.id))throw fail(409,'旧进程状态未确认');const knownPorts=[...new Set([s.port,this.history.get(s.id)?.detectedPort,...(this.history.get(s.id)?.network||[]).map(n=>n.port)].filter(Boolean))];const listeners=knownPorts.length?await windowsListeners():null;for(const knownPort of knownPorts)if(await portBusy(knownPort)||listeners?.some(r=>r.port===knownPort))throw fail(409,'端口 '+knownPort+' 已被占用，进程归属未确认，禁止重复启动');
+ const command=launchCommand(s);const child=spawn(command.executable,command.args,{cwd:s.cwd,env:childEnvironment(),windowsVerbatimArguments:command.windowsVerbatimArguments,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe'],detached:false});const item={child,state:'starting',startedAt:new Date().toISOString(),lines:[],exitCode:null,detectedPort:null,lastError:null,readiness:'unverified'};this.live.set(s.id,item);
+ const readinessTimer=setInterval(async()=>{if(item.checking||item.state!=='running')return;item.checking=true;try{const result=await checkService(s,this);if(this.live.get(s.id)!==item)return;const next=result.webUrl?'verified-http':result.port.reachable===false?'unreachable':'unverified';if(next!==item.readiness){item.readiness=next;this.emit({type:'state',serviceId:s.id,state:item.state,readiness:next})}}catch{}finally{item.checking=false}},3000);readinessTimer.unref();
+ // Buffer stdout/stderr separately: credentials may be split across stream chunks.
+ const buffers={stdout:'',stderr:'',error:''};
+ const discarding={stdout:false,stderr:false,error:false};
+ const record=(kind,text)=>{
+  if(!text)return;
+  const value=sanitize(text).slice(0,4000);
+  const match=value.match(/(?:https?:\/\/(?:localhost|127\.0\.0\.1):|(?:listening|port|端口)\s*(?:on|at|:|=|为)?\s*)(\d{2,5})/i);
+  if(match&&Number(match[1])<=65535){item.detectedPort=Number(match[1]);this.emit({type:'port',serviceId:s.id,port:item.detectedPort})}
+  item.lines.push({kind,line:value,at:new Date().toISOString()});if(item.lines.length>500)item.lines.shift();
+  this.emit({type:'log',serviceId:s.id,kind,line:value});
+ };
+ const push=(kind,chunk)=>{
+  let text=String(chunk);
+  if(discarding[kind]){const end=text.indexOf('\n');if(end<0)return;discarding[kind]=false;text=text.slice(end+1)}
+  buffers[kind]+=text;
+  let index;
+  while((index=buffers[kind].indexOf('\n'))>=0){
+   const line=buffers[kind].slice(0,index).replace(/\r$/,'');
+   buffers[kind]=buffers[kind].slice(index+1);record(kind,line);
+  }
+  // Bound memory; do not publish an incomplete line (which may contain half a secret).
+  if(buffers[kind].length>65536){record(kind,'[超长日志行已截断]');buffers[kind]='';discarding[kind]=true}
+ };
+ const flush=()=>{for(const kind of Object.keys(buffers)){if(buffers[kind])record(kind,buffers[kind]);buffers[kind]=''}};
+ child.stdout.on('data',b=>push('stdout',b));child.stderr.on('data',b=>push('stderr',b));
+ child.on('spawn',()=>{if(item.state==='starting')item.state='running';this.emit({type:'state',serviceId:s.id,state:item.state,pid:child.pid})});
+ child.on('error',e=>{push('error',e.message+'\n');item.state='failed';item.lastError=sanitize(e.message);this.emit({type:'state',serviceId:s.id,state:'failed',error:item.lastError})});
+ child.on('close',(code,signal)=>{clearInterval(readinessTimer);flush();item.exitCode=code;item.state=item.state==='failed'?'failed':code===0||item.state==='stopping'?'stopped':'failed';this.history.set(s.id,{state:item.state,exitCode:code,lines:item.lines,network:item.network||[],detectedPort:item.detectedPort,lastError:item.lastError||((code!==0&&item.state!=='stopped')?'进程退出，退出码 '+String(code??signal):null),stoppedAt:new Date().toISOString()});if(this.live.get(s.id)===item)this.live.delete(s.id);this.stopping.delete(s.id);this.emit({type:'state',serviceId:s.id,state:item.state,exitCode:code,signal})});
+ await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',e=>reject(fail(400,'无法启动 '+s.executable+'：'+sanitize(e.message))))});
+ // Do not delay returning the spawn acknowledgement: callers may subscribe to exit immediately.
+ // Readiness is deliberately independent of spawn acknowledgement.
+ return {state:item.state,pid:child.pid||null,ready:false,note:item.state==='failed'?'启动后进程已退出，请查看日志':'仅确认进程创建，不代表服务就绪'}}finally{this.pending.delete(s.id)}}
+ async waitForClose(serviceId,item){
+  if(this.live.get(serviceId)!==item)return;
+  await new Promise((resolve,reject)=>{
+   const done=()=>{clearTimeout(timer);item.child.removeListener('close',done);resolve()};
+   const timer=setTimeout(()=>{item.child.removeListener('close',done);reject(fail(409,'停止超时，进程尚未确认退出'))},10000);
+   item.child.once('close',done);
+   if(this.live.get(serviceId)!==item)done();
+  });
+ }
+ async stop(s,{force=false,internalRestart=false}={}){
+  if(this.pending.has(s.id)||this.stopping.has(s.id)||(this.restarting.has(s.id)&&!internalRestart))throw fail(409,'服务正在操作');
+  const item=this.live.get(s.id);if(!item)throw fail(409,'只能停止由当前 A.Manage 实例启动的服务');
+  if(item.state==='stopping')throw fail(409,'正在停止');
+  if(process.platform==='win32'&&!force){
+   // A Windows signal to a Node ChildProcess terminates only that exact direct
+   // child, not its descendants. Shell/script wrappers must never be treated
+   // as proof of ownership of their descendants.
+   const exe=String(s.executable||'').replaceAll('\\','/').split('/').pop().toLowerCase();
+   const wrappers=new Set(['cmd','cmd.exe','powershell','powershell.exe','pwsh','pwsh.exe','npm','npm.cmd','npx','npx.cmd','yarn','yarn.cmd','pnpm','pnpm.cmd','bun','bun.exe','python','python.exe','py','py.exe','cargo','cargo.exe','go','go.exe']);
+   if(wrappers.has(exe)||/\.(bat|cmd|ps1)$/i.test(exe))throw fail(409,'此服务通过脚本或命令包装器启动，无法证明子进程归属；拒绝停止以免留下孤儿进程');
+   if(!item.child.pid||item.child.exitCode!==null||item.child.killed)throw fail(409,'当前直接进程句柄已不可确认，拒绝停止');
+   // Direct process only; do not use taskkill /T or kill by a reused PID.
+  }
+  if(force)throw fail(409,'强制终止尚未开放：缺少进程树归属验证，避免误停其他项目');
+  this.stopping.add(s.id);item.state='stopping';
+  try{
+   if(!item.child.kill('SIGTERM')&&this.live.get(s.id)===item)throw fail(409,'停止信号发送失败');
+   if(this.live.get(s.id)===item)this.emit({type:'state',serviceId:s.id,state:'stopping'});
+   const knownPorts=[...new Set([s.port,item.detectedPort,...(item.network||[]).map(n=>n.port)].filter(Boolean))];await this.waitForClose(s.id,item);
+   const listeners=knownPorts.length?await windowsListeners():null;if(process.platform==='win32'&&knownPorts.length&&!listeners)throw fail(409,'进程已退出，但监听表读取失败，无法确认端口释放');for(const port of knownPorts){if(await portBusy(port)||listeners?.some(r=>r.port===port)){this.portObservations.set(s.id,{port,busy:true});this.emit({type:'state',serviceId:s.id});throw fail(409,'直接进程已退出，但端口 '+port+' 仍占用，不能确认服务完全停止')}}
+   this.portObservations.delete(s.id);this.emit({type:'state',serviceId:s.id,state:'stopped'});return {state:'stopped'};
+  }catch(e){if(this.live.get(s.id)===item){item.state=item.child.killed?'unknown':'running';item.lastError=e.message;this.emit({type:'state',serviceId:s.id,state:item.state})}throw e}finally{this.stopping.delete(s.id)}
+ }
+ async restart(s){
+  if(this.restarting.has(s.id)||this.pending.has(s.id)||this.stopping.has(s.id))throw fail(409,'服务正在操作');
+  // Reserve the service across the entire stop -> close -> start transaction.
+  this.restarting.add(s.id);
+  try{
+   const item=this.live.get(s.id);
+   if(!item)throw fail(409,'没有当前管理器持有的进程，拒绝将未知状态当作可重启');
+   await this.stop(s,{internalRestart:true});
+   return await this.start(s,{internalRestart:true});
+  }finally{this.restarting.delete(s.id)}
+ }
+}
+export function portBusy(port){return new Promise(resolve=>{const s=net.connect({host:'127.0.0.1',port,timeout:800});s.once('connect',()=>{s.destroy();resolve(true)});s.once('error',()=>resolve(false));s.once('timeout',()=>{s.destroy();resolve(false)})})}
+// Verify direct listener ownership only; descendants require separate lifecycle proof.
+async function windowsListeners(){if(process.platform!=='win32')return null;try{const {stdout}=await promisify(execFile)('netstat.exe',['-ano','-p','tcp'],{windowsHide:true,timeout:4000,maxBuffer:4*1024*1024});const rows=[];for(const line of stdout.split(/\r?\n/)){const f=line.trim().split(/\s+/);if(f[0]!=='TCP'||f.length!==5||!['0.0.0.0:0','[::]:0'].includes(f[2]))continue;const i=f[1].lastIndexOf(':');const port=Number(f[1].slice(i+1)),pid=Number(f[4]);if(i>0&&Number.isInteger(port)&&port>0&&port<=65535&&Number.isInteger(pid)&&pid>0)rows.push({address:f[1].slice(0,i),port,pid})}return rows}catch{return null}}
+async function listenerOwners(port){
+ if(process.platform!=='win32')return null;
+ try{const {stdout}=await promisify(execFile)('netstat.exe',['-ano','-p','tcp'],{windowsHide:true,timeout:4000,maxBuffer:4*1024*1024});
+ const owners=new Set();owners.addresses=new Set();for(const line of stdout.split(/\r?\n/)){const fields=line.trim().split(/\s+/);if(fields[0]!=='TCP'||fields.length!==5||!['0.0.0.0:'+port,'127.0.0.1:'+port].includes(fields[1])||fields[2]!=='0.0.0.0:0')continue;const pid=Number(fields[4]);if(Number.isInteger(pid)&&pid>0){owners.add(pid);owners.addresses.add(fields[1].slice(0,fields[1].lastIndexOf(':')))}}return owners;
+ }catch{return null}
+}
+function probeHttp(port){return new Promise(resolve=>{const req=http.request({host:'127.0.0.1',port,path:'/',method:'HEAD',timeout:1500},res=>{res.resume();resolve(res.statusCode>=200&&res.statusCode<400)});req.on('error',()=>resolve(false));req.on('timeout',()=>{req.destroy();resolve(false)});req.end()})}
+export async function checkService(service,runner){
+ const state=runner.state(service);const number=service.port||state.detectedPort||state.network?.[0]?.port||null;
+ const reachable=number?await portBusy(number):null;
+ const item=runner.live?.get(service.id);let ownership='unverified',webUrl=null,addresses=[];
+ if(reachable&&item&&item.child.pid===state.pid&&item.child.exitCode===null&&!item.child.killed){
+ const owners=await listenerOwners(number);
+ if(owners?.size===1&&owners.has(state.pid)&&runner.live.get(service.id)===item&&item.child.exitCode===null&&!item.child.killed){
+ ownership='verified-direct';addresses=[...owners.addresses];
+ if(await probeHttp(number)){const again=await listenerOwners(number);if(again?.size===1&&again.has(state.pid)&&runner.live.get(service.id)===item&&item.child.exitCode===null&&!item.child.killed)webUrl='http://127.0.0.1:'+number+'/'}
+ }
+ }
+ const health=state.state==='failed'?'failed':state.state==='stopped'?'stopped':state.state==='unknown'?'unknown':state.state==='running'?(number?(reachable?(webUrl?'healthy':'unknown'):'degraded'):'running-no-port'):'starting';
+ return {serviceId:service.id,process:state,port:{number,reachable,ownership,source:service.port?'configured':state.detectedPort?'output':'unknown'},network:{addresses,configuredPort:service.port||null,detectedPort:state.detectedPort||null},webUrl,candidateUrl:null,health,checkedAt:new Date().toISOString(),note:reachable&&!webUrl?(ownership==='verified-direct'?'已确认直接监听进程，但未确认 HTTP 入口':'端口可达，监听进程归属未确认，不提供访问链接'):null};
+}
+
+
+ // Explicit, user-confirmed release of a project-associated listener; not automatic adoption.
+ export async function projectPortRelease(service,root,expected=null){
+  if(process.platform!=='win32')throw fail(501,'端口释放仅支持 Windows');
+  const port=service.port||expected?.port;
+  if(!Number.isInteger(port)||port<1||port>65535)throw fail(409,'请先配置实际占用端口');
+  const input=Buffer.from(JSON.stringify({port,root,manager:process.pid,expected}),'utf8').toString('base64');
+  const script="$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $WarningPreference='SilentlyContinue'; $VerbosePreference='SilentlyContinue'; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); $x=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+input+"'))|ConvertFrom-Json; "+String.raw`
+  try {
+  $ids=@(Get-NetTCPConnection -State Listen -LocalPort $x.port -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
+  if($ids.Count -ne 1){throw 'Expected exactly one listener owner'}
+  $n=[int]$ids[0]; if($n -le 4 -or $n -eq $x.manager){throw 'Protected process'}
+  $p=Get-Process -Id $n -ErrorAction Stop
+  try {
+   $null=$p.Handle
+   $w=Get-CimInstance Win32_Process -Filter "ProcessId=$n"
+   $base=$x.root.TrimEnd([char[]]@('\','/'))+'\'
+   $exe=[string]$w.ExecutablePath; $cmd=[string]$w.CommandLine
+   if(!$exe -or !$cmd -or $p.ProcessName -match '^(System|Idle|svchost|services|lsass|csrss|wininit|winlogon|smss|explorer)$'){throw 'Protected or unidentified process'}
+   $base=$base.Replace('/','\'); $normalizedExe=$exe.Replace('/','\'); $normalizedCmd=$cmd.Replace('/','\')
+   $associated=$normalizedExe.StartsWith($base,[StringComparison]::OrdinalIgnoreCase) -or $normalizedCmd.IndexOf($base,[StringComparison]::OrdinalIgnoreCase) -ge 0
+   if(!$associated -and $x.expected -and !$x.expected.manualConfirmed){throw 'No project path evidence'}
+   $a=[int]$x.manager; for($i=0;$i -lt 64 -and $a -gt 0;$i++){if($a -eq $n){throw 'Manager ancestor protected'};$parent=Get-CimInstance Win32_Process -Filter "ProcessId=$a";if(!$parent){break};$a=[int]$parent.ParentProcessId}
+   $stamp=$p.StartTime.ToUniversalTime().Ticks.ToString()
+   if($x.expected){
+    if($x.expected.pid -ne $n -or $x.expected.stamp -ne $stamp -or $x.expected.executable -ne $exe){throw 'Listener identity changed'}
+    $again=@(Get-NetTCPConnection -State Listen -LocalPort $x.port -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
+    if($again.Count -ne 1 -or $again[0] -ne $n -or $p.HasExited){throw 'Listener changed'}
+    $p.Kill();if(!$p.WaitForExit(10000)){throw 'Process exit timeout'}
+   }
+   @{pid=$n;stamp=$stamp;executable=$exe;port=$x.port;associated=$associated;name=$p.ProcessName}|ConvertTo-Json -Compress
+  } finally {$p.Dispose()}
+  } catch { @{error=[string]$_.Exception.Message}|ConvertTo-Json -Compress }
+`;
+  let result;try{const {stdout}=await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{windowsHide:true,timeout:25000,maxBuffer:65536});result=JSON.parse(stdout.trim().replace(/^\uFEFF/,''))}catch(e){throw fail(409,e.killed?'端口核查超时，请重试':'PowerShell 执行失败或返回格式异常，请检查 Windows 权限及 PowerShell 环境')}if(result.error){const reasons={'Expected exactly one listener owner':'未找到唯一监听进程，端口可能已释放或存在多个占用者','Protected process':'禁止结束受保护进程','Protected or unidentified process':'进程受保护或无法读取身份','No project path evidence':'无法确认监听进程与项目路径关联','Manager ancestor protected':'禁止结束管理器上级进程','Listener identity changed':'监听进程身份已变化，请重新核查','Listener changed':'监听状态已变化，请重新核查','Process exit timeout':'进程退出超时'};throw fail(409,'端口释放核查失败：'+(reasons[result.error]||sanitize(String(result.error)).slice(0,300)))}
+  if(expected){const rows=await windowsListeners();if(!rows||rows.some(r=>r.port===port)||await portBusy(port))throw fail(409,'端口仍占用或无法核实释放');}
+  return result;
+ }

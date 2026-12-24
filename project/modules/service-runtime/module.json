@@ -1,0 +1,26 @@
+{
+  "name": "service-runtime",
+  "version": "0.1.0",
+  "status": "enabled",
+  "required": true,
+  "dynamicToggle": false,
+  "entry": "service.js",
+  "exports": [
+    "childEnvironment",
+    "serviceCommandKey",
+    "launchCommand",
+    "Runner",
+    "portBusy",
+    "checkService",
+    "projectPortRelease"
+  ],
+  "dependencies": [
+    "../../src/shared.js"
+  ],
+  "permissionBoundary": "Preserve host operation confirmation, direct-process ownership, secret redaction, no implicit external process stop.",
+  "dataBoundary": "Existing in-memory runtime state and log buffers; no schema change.",
+  "verification": [
+    "tests/contract.test.js",
+    "../../tests/core.test.js"
+  ]
+}

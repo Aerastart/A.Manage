@@ -1,0 +1,21 @@
+{
+  "name": "project-registry",
+  "version": "0.1.0",
+  "status": "enabled",
+  "required": true,
+  "dynamicToggle": false,
+  "entry": "service.js",
+  "exports": [
+    "Registry"
+  ],
+  "dependencies": [
+    "../../src/shared.js",
+    "../service-runtime/service.js"
+  ],
+  "permissionBoundary": "Host API action confirmation and project-root checks unchanged; no filesystem deletion of source.",
+  "dataBoundary": "Existing project-local registry.json schema 1, atomic writes, no migration.",
+  "verification": [
+    "../../tests/core.test.js",
+    "../service-runtime/tests/contract.test.js"
+  ]
+}

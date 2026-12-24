@@ -1,7 +1,7 @@
 # A.Manage 已核验的本地资产；不记录秘密。
 project_id: A.Manage
 repository: Aerastart/A.Manage
-last_reviewed: "2026-12-16"
+last_reviewed: "2026-12-25"
 local_project_path: "E:\\A\\A.Manage\\project"
 resources:
   - kind: runtime
@@ -16,4 +16,16 @@ resources:
     host: "127.0.0.1"
     port: 4178
     verified: true
-notes: "用户已验证本机 Web 与 API HTTP 200；不代表功能或安全验收。用户使用独立同步工具，不要求 Git 工作目录。"
+  - kind: module
+    name: project-registry
+    path: "E:\\A\\A.Manage\\project\\modules\\project-registry"
+    verified: true
+  - kind: module
+    name: service-runtime
+    path: "E:\\A\\A.Manage\\project\\modules\\service-runtime"
+    verified: true
+  - kind: module
+    name: code-scan
+    path: "E:\\A\\A.Manage\\project\\modules\\code-scan"
+    verified: true
+notes: "2026-12-25 Node22.16.0 语法及40/40回归通过；隔离临时数据实际HTTP五入口200并与基线一致，登记201。不代表正式实例、浏览器视觉、完整生命周期或安全验收。用户使用独立同步工具，不要求 Git 工作目录。"

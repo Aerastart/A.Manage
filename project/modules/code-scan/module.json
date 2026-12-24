@@ -6,5 +6,20 @@
   ],
   "tests": [
     "tests/contract.test.js"
+  ],
+  "version": "0.1.0",
+  "status": "enabled",
+  "required": true,
+  "dynamicToggle": false,
+  "entry": "service.js",
+  "providedByHost": [
+    "rootPath",
+    "serviceCommandKey"
+  ],
+  "permissionBoundary": "Read-only candidate discovery; no command execution or secret/dependency traversal.",
+  "dataBoundary": "Source inspection only; no persistent data writes.",
+  "verification": [
+    "tests/contract.test.js",
+    "../../tests/core.test.js"
   ]
 }
