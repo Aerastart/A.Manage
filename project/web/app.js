@@ -162,6 +162,21 @@ const grip=$('#sidebarGrip'),shell=document.querySelector('.shell');function res
 function saveSidebar(width){try{localStorage.setItem('manage.sidebarWidth',String(width))}catch{}}
 grip.onpointerdown=e=>{if(e.button!==0)return;grip.setPointerCapture(e.pointerId);e.preventDefault()};grip.onpointermove=e=>{if(grip.hasPointerCapture(e.pointerId))resizeSidebar(e.clientX)};grip.onpointerup=e=>{if(grip.hasPointerCapture(e.pointerId)){saveSidebar(resizeSidebar(e.clientX));grip.releasePointerCapture(e.pointerId)}};grip.onkeydown=e=>{if(!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();saveSidebar(resizeSidebar(document.querySelector('.sidebar').offsetWidth+(e.key==='ArrowLeft'?-16:16)))};
 
+// V0.8 mobile rail: only local presentation state, no service/API/registry mutation.
+const mobileRailMedia=matchMedia('(max-width:849px)');
+const railSidebar=$('#manageSidebar'),railToggle=$('#railToggle'),railClose=$('#railClose'),railBackdrop=$('#railBackdrop'),railContent=document.querySelector('.content');
+function setMobileRail(open,restoreFocus=false){
+ const narrow=mobileRailMedia.matches,show=narrow&&open;
+ railSidebar.dataset.mobileOpen=String(show);railSidebar.inert=narrow&&!show;
+ railContent.inert=show;railBackdrop.hidden=!show;railToggle.setAttribute('aria-expanded',String(show));
+ if(show)railClose.focus();else if(restoreFocus&&narrow)railToggle.focus();
+}
+railToggle.onclick=()=>setMobileRail(railSidebar.dataset.mobileOpen!=='true');
+railClose.onclick=()=>setMobileRail(false,true);railBackdrop.onclick=()=>setMobileRail(false,true);
+mobileRailMedia.addEventListener('change',()=>setMobileRail(false));setMobileRail(false);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&railSidebar.dataset.mobileOpen==='true')setMobileRail(false,true)});
+$('#categoryTree').addEventListener('click',e=>{if(e.target.closest('.tree-project')&&mobileRailMedia.matches)setMobileRail(false,true)});
+
 let treeMenu=null,dragProject=null,dragCategory=null,treeBusy=false;
 function closeTreeMenu(){treeMenu?.remove();treeMenu=null}
 document.addEventListener('pointerdown',e=>{if(treeMenu&&!treeMenu.contains(e.target))closeTreeMenu()});document.addEventListener('keydown',e=>{if(e.key==='Escape')closeTreeMenu()});
