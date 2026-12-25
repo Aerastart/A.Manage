@@ -139,7 +139,21 @@ function ownsListeners(rows,pid){return Boolean(rows?.length)&&rows.every(row=>r
 function localHostSupported(rows,host){
  return rows.some(r=>host==='127.0.0.1'?['127.0.0.1','0.0.0.0','[::]'].includes(r.address):['[::1]','[::]'].includes(r.address))
 }
-function probeHttp(host,port){return new Promise(resolve=>{const req=http.request({host,port,path:'/',method:'HEAD',timeout:1500},res=>{res.resume();resolve(res.statusCode>=200&&res.statusCode<400)});req.on('error',()=>resolve(false));req.on('timeout',()=>{req.destroy();resolve(false)});req.end()})}
+// Some Web frameworks expose GET / but not HEAD /. Only retry explicit unsupported
+// HEAD responses, not authorization, server errors, timeouts or foreign redirects.
+// GET body is not read; destroy once response headers have been validated.
+function probeHttpStatus(host,port,method){return new Promise(resolve=>{
+ const req=http.request({host,port,path:'/',method,timeout:1500},res=>{
+  const status=res.statusCode;res.destroy();resolve(status);
+ });
+ req.on('error',()=>resolve(null));req.on('timeout',()=>{req.destroy();resolve(null)});req.end();
+})}
+async function probeHttp(host,port){
+ const head=await probeHttpStatus(host,port,'HEAD');
+ if(head>=200&&head<400)return true;
+ if(head!==405&&head!==501)return false;
+ const get=await probeHttpStatus(host,port,'GET');return get>=200&&get<400;
+}
 export async function checkService(service,runner){
  const state=runner.state(service);const number=service.port||state.detectedPort||state.network?.[0]?.port||null;
  const probes=number?await Promise.all(loopbackHosts.map(async host=>({host,reachable:await probeTcp(host,number)}))):[];

@@ -13,7 +13,7 @@ test('IPv6 external listener is busy but never promoted to a verified project UR
 test('owned Windows IPv6 service gets an actual bracketed HTTP URL and verified release',{skip:process.platform!=='win32',timeout:30000},async()=>{
  const socket=net.createServer();await new Promise((resolve,reject)=>{socket.once('error',reject);socket.listen(0,'::1',resolve)});
  const port=socket.address().port;await new Promise(resolve=>socket.close(resolve));
- const runner=new Runner();const service={id:'ipv6-contract',cwd:process.cwd(),executable:process.execPath,args:['-e',`require("node:http").createServer((req,res)=>res.end()).listen(${port},"::1",()=>console.log("port: ${port}"))`],port};
+ const runner=new Runner();const service={id:'ipv6-contract',cwd:process.cwd(),executable:process.execPath,args:['-e',`require("node:http").createServer((req,res)=>{if(req.method==="HEAD"){res.statusCode=405;res.end()}else res.end("fixture")}).listen(${port},"::1",()=>console.log("port: ${port}"))`],port};
  try{
   await runner.start(service);let result;
   for(let i=0;i<20;i++){result=await checkService(service,runner);if(result.webUrl)break;await new Promise(resolve=>setTimeout(resolve,150))}
