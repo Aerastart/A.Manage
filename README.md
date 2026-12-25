@@ -27,4 +27,4 @@ Web 优先、可封装的多项目运行管理平台。第一阶段包括可视�
 - 默认身份：`A.Manage-Development`；其他身份 `A.Manage-Audit`、`A.Manage-Collection`、`A.Manage-Operations` 按用户指派启用，身份不授予额外权限。
 - 开发及版本化文档只写本仓库；本地测试由用户在已核验环境执行；不创建独立测试工程、不自动安装或修改本机。
 - A.sync、A.Vault、A.Link/MCP、A.Ailink 为可选接口协作，不构成归属关系。
-- 现行唯一 Windows 启动器为仓库根 [A.Manage-启动.cmd](./A.Manage-启动.cmd)，正式管理器4178实例已实际运行；完整功能与生产生命周期按当前推进及 V0.24 继续独立验收。
+- 现行唯一 Windows 启动器为仓库根 [A.Manage-启动.cmd](./A.Manage-启动.cmd)，正式管理器4178实例已实际运行；根入口支持 --check 只读诊断及 --no-browser 无浏览器启动/复用，检查发现当前加载版本不同于已更新的本地源码时保留运行实例，等待受控维护。完整功能与生产生命周期按当前推进继续验收。

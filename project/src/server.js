@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {Registry} from '../modules/project-registry/service.js';
 import {Runner,checkService,serviceCommandKey,projectPortRelease} from '../modules/service-runtime/service.js';
 import {createCodeScan} from '../modules/code-scan/service.js';
-import {fail,sanitize,rootPath} from './shared.js';
+import {fail,sanitize,rootPath,runtimeRevision} from './shared.js';
 const {inspect,suggestServices}=createCodeScan({rootPath,serviceCommandKey});
 import {loadModuleCatalog} from './module-loader.js';
 const here=path.dirname(fileURLToPath(import.meta.url));
@@ -36,6 +36,7 @@ const ecosystemRoot=path.resolve(here,'../../..');
 const retiredRoots=['A.Navigation','A.Toolset','A.Blog'].map(name=>path.join(ecosystemRoot,name));
 const registry=new Registry(path.join(data,'registry.json'),{retiredRoots});try{await registry.load()}catch(e){throw new Error('启动阶段：读取项目登记失败：'+e.message,{cause:e})}
 const version=JSON.parse(await fs.readFile(path.resolve(here,'../package.json'),'utf8')).version;
+const loadedRevision=await runtimeRevision(path.resolve(here,'..'));
 const runner=new Runner();
 const execFileAsync=promisify(execFile);
 let pickerBusy=false;
@@ -78,7 +79,7 @@ const route=async(req,res)=>{
  const authority=String(req.headers.host||'');if(!['127.0.0.1:'+port,'localhost:'+port,'[::1]:'+port].includes(authority))throw fail(403,'只允许本机地址访问');
  const u=new URL(req.url,'http://localhost');const url=u.pathname;const method=req.method;
  if(url==='/healthz'&&method==='GET'){
-  return json(res,200,{status:'ok',application:'A.Manage',mode:'local-development',version,dataIdentity,features:['project-progress','expected-port-checks']});
+  return json(res,200,{status:'ok',application:'A.Manage',mode:'local-development',version,dataIdentity,runtimeRevision:loadedRevision,runtimePid:process.pid,features:['project-progress','expected-port-checks']});
  }
  if(url.startsWith('/api/')){
  if(!originOK(req))throw fail(403,'Origin 不允许');

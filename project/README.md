@@ -5,7 +5,7 @@
 ## 已提交的实际功能
 - Web 可视化项目/服务卡片，本机免口令进入，实时 SSE 事件。
 - Windows 原生文件夹选择登记项目；受限递归识别子目录中的 package.json 脚本、Windows .cmd/.bat/.exe 入口以及 Rust/Python/Go 候选入口 启动入口，提供一键确认导入。未识别时可展开高级配置，通过文件选择器指定 .exe/.cmd/.bat。
-- 启动、停止、重启本次 A.Manage 确证直接句柄或独占 Windows Job 的服务；未知服务不接管；输出/错误日志保留最近 500 行。
+- Windows 所有本地执行统一进入独占 Windows Job；明确归属后才启停重启，未知服务不接管；输出/错误日志保留最近500行，支持当前标签的时间/类型/关键词过滤。项目权威进度只读查询、逐预期端口验证与 partial 状态已完成隔离真实验收。
 - 启动状态区分运行、退出与失败；输出日志中的本机端口可识别并按需探测，确认 HTTP 响应后才显示可点击 Web 地址；无端口的正常运行进程不会误判失败。进程与端口检查；只读静态扫描 package.json、Compose、Cargo、Python、Go 等清单。
 - 版本化 API、动作确认标头、幂等键、默认回环监听和基础日志脱敏。
 - 正式工程测试文件 `tests/core.test.js`；2026-12-24 本地 Node.js 22 回归 39/39 通过，同时验证代码扫描模块契约；不代表浏览器与真实服务生命周期验收。
@@ -37,7 +37,7 @@
 
 ## 当前限制（必须知悉）
 - **仅限本机单用户使用**，默认监听 `127.0.0.1:4178`；未做公网暴露、多用户 RBAC、远程执行、完整 SAST、容器编排或安全审计。
-- 进程仅在当前 A.Manage 实例内持有句柄；应用重启后状态为 unknown，不接管旧进程。Windows 上 `SIGTERM`/子进程树行为仍须真实环境验证，当前不得声称已保证停止整个进程树。
+- 进程仅在当前 A.Manage 实例持有独占 Job 控制通道；关闭管理器不等于停止，重开后仅拒绝重复而不接管旧进程。所有 Windows 启动统一Job，显式停止后核查成员清空/端口释放；业务专用温和退出及跨重启接管未实现。
 - 当前启动参数 UI 以空格拆分，含空格参数需后续增强为结构化编辑；API 已支持 JSON 字符串数组。
 - 当前仅可信单用户本机开发，暂不要求 Cookie 会话；API 校验 Host/Origin，写操作要求确认标头。其他本机程序可能调用接口。
 - JSON 文件配置不是最终商用持久化方案；后续需数据库迁移、权限隔离、审计持久化、服务代理与打包签名。
@@ -45,10 +45,10 @@
 
 ## Windows 快速启动入口（本轮新增，待实机验收）
 - 在仓库根目录双击 [A.Manage-启动.cmd](../A.Manage-启动.cmd)：使用已核验的 `E:\\AI\\Environment\\NodeJS22\\node.exe` 与本项目专属数据目录，启动本机服务；父子 IPC 确认就绪后调用默认浏览器，并在本机控制台提供普通访问地址。
-- 浏览器打开前不会自动扫描项目、检查端口或读取数据库；服务仍使用本机 `127.0.0.1:4178` 。
+- 启动前只检查本机项目专属4101–4200端口段和健康/数据身份，不扫描项目或读取业务数据库；默认本机127.0.0.1:4178。根入口 --check 只读诊断不启动、不打开浏览器；--no-browser 启动或复用而不打开浏览器，失败直接返回退出码、不挂交互暂停。
 - 也可执行 `npm run launch`。该入口依赖本机已安装的 Node.js，**不是独立 EXE 或安装包**；第 09 项仍为开发中，不能算完成。
 - 启动前会检测本机端口是否已被占用；如被占用则检查健康接口的产品及开发模式标记，匹配时打开现有页面，否则报错退出，不结束其他进程。等待健康就绪超时则终止本次启动的服务。
-- 该预检降低误连风险，但不替代独立进程身份校验；启动前后仍存在短暂端口竞争窗口，需实机验证。
+- 新建本机服务时核验父子IPC就绪、实际服务PID、数据身份及启动时计算的后端源码指纹一致；已有同目录健康实例优先复用，若运行指纹缺失/与当前源码不同，明确提示待维护，不自动重启或声称新源码已加载。现行4178实例当前仍保留上一已验收版本。
 
 ## 运行与验证（由用户在已核验环境执行）
 按中央本地运行环境规范先核验本项目实际本地目录、Node 版本及资产登记。不得自行安装软件或改动同步脚本。下列命令以用户核验后的实际项目路径为前置条件：
@@ -66,7 +66,7 @@ Write-Output '执行报告：请记录 Node 版本、命令退出码、Web 地�
 通过启动器自动打开浏览器，或直接访问 http://127.0.0.1:4178；点击“浏览文件夹…”选择真实项目目录，点击“自动识别启动服务”并确认导入建议；仅无法识别时使用高级配置。**启动操作会执行用户配置的真实命令**，请仅登记可信项目及确认过的命令。
 
 ## 规划接口
-`GET /healthz`、`POST /api/v1/pick-directory`、`POST /api/v1/pick-executable`、`GET/POST /api/v1/projects`、`GET /api/v1/projects/:id/suggestions`、`POST /api/v1/projects/:id/services`、`POST /api/v1/projects/:id/scan`、`GET /api/v1/services/:id/check`、`GET /api/v1/services/:id/logs`、`POST /api/v1/services/:id/operations`、`GET /api/v1/events`。API 仅限回环访问；变更操作必须提供 `x-am-action: confirmed`，操作 API 另需 `Idempotency-Key`。
+`GET /healthz`、`POST /api/v1/pick-directory`、`POST /api/v1/pick-executable`、`GET/POST /api/v1/projects`、`GET /api/v1/projects/:id/progress`、`GET /api/v1/projects/:id/suggestions`、`POST /api/v1/projects/:id/services`、`POST /api/v1/projects/:id/scan`、`GET /api/v1/services/:id/check`、`GET /api/v1/services/:id/logs`、`POST /api/v1/services/:id/operations`、`GET /api/v1/events`。API 仅限回环访问；变更操作必须提供 `x-am-action: confirmed`，操作 API 另需 `Idempotency-Key`。
 
 后续实施与风险见 [项目完整方案](../方案/项目完整方案.md)。
 

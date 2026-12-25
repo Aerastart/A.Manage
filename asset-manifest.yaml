@@ -106,3 +106,15 @@ project_progress_monitor:
   tests: '58/58 complete, Node syntax 10, actual isolated formal HTTP and Edge two viewports; synthetic Job stopped'
   evidence: 'A.dot/manage-progress-multiport-browser-results-20261225.json'
   running_version: '4178 unchanged prior loaded runtime; new source not applied to existing manager'
+
+# 2026-12-25 formal launcher check and backend startup edition verification
+formal_launcher_diagnostics:
+  root_cmd: 'A.Manage-启动.cmd'
+  options: '--check read-only; --no-browser start/reuse without browser'
+  assigned_port_range: '4101-4200'
+  source_revision: 'shared.js deterministic backend file SHA256 snapshot'
+  runtime_health_stamp: 'startup runtimeRevision + runtimePid; old edition retained'
+  actual_isolated_verification: '4195, check/no-start, unknown flag exit2, no-browser start/current identity reuse, explicit scoped cleanup'
+  real_4178: 'prior running manager unchanged, check reports outdated source vs runtime'
+  evidence: 'A.dot/manage-launcher-check-results-20261225.json'
+  unit: 'runtime revision 1/1; syntax three changed source files'

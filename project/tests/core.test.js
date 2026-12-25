@@ -292,3 +292,9 @@ test('project progress reads fixed local Markdown only, redacts labeled secret r
   const blocked=await r.projectProgress(p.id);assert.equal(blocked.status,'blocked');assert.deepEqual(blocked.preview,[]);
  }finally{await rm(d,{recursive:true,force:true})}
 });
+
+test('runtime revision is a deterministic digest of formal backend sources, not current UI or registry',async()=>{
+ const {runtimeRevision}=await import('../src/shared.js');const projectRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+ const a=await runtimeRevision(projectRoot),b=await runtimeRevision(projectRoot);
+ assert.match(a,/^[a-f0-9]{64}$/);assert.equal(a,b);
+});

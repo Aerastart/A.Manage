@@ -6,12 +6,16 @@ import net from 'node:net';
 import http from 'node:http';
 import {readFile,realpath} from 'node:fs/promises';
 import crypto from 'node:crypto';
+import {runtimeRevision} from './shared.js';
+const flags=new Set(process.argv.slice(2));if([...flags].some(v=>!['--check','--no-browser'].includes(v)))throw Error('用法：A.Manage-启动.cmd [--check] [--no-browser]');
+const checkOnly=flags.has('--check'),noBrowser=checkOnly||flags.has('--no-browser');
 const root=path.dirname(fileURLToPath(import.meta.url));
 const host='127.0.0.1';
 let port=Number(process.env.A_MANAGE_PORT||4178);
-if(!Number.isInteger(port)||port<1||port>65535)throw Error('A_MANAGE_PORT 必须为有效端口');
+if(!Number.isInteger(port)||port<4101||port>4200)throw Error('A.Manage 正式启动端口须在专属4101–4200范围');
 let url='http://'+host+':'+port+'/';
 const version=JSON.parse(await readFile(path.join(root,'../package.json'),'utf8')).version;
+const sourceRevision=await runtimeRevision(path.dirname(root));
 if(!process.env.A_MANAGE_DATA_DIR)throw Error('启动阶段：缺少 A_MANAGE_DATA_DIR，请使用正式 CMD 入口');
 const data=await realpath(process.env.A_MANAGE_DATA_DIR);
 const dataIdentity=crypto.createHash('sha256').update(process.platform==='win32'?data.toLowerCase():data).digest('hex');
@@ -23,9 +27,11 @@ const occupied=(port)=>new Promise(resolve=>{
  socket.once('timeout',()=>{socket.destroy();resolve(true)});
 });
 function openBrowser(){
+ if(noBrowser){console.log('不自动打开浏览器；本机访问地址：'+url);return}
  if(process.platform==='win32'){
   const address=url;
-  const browser=spawn('powershell.exe',['-NoProfile','-NonInteractive','-Command',"Start-Process '"+address+"'"],{stdio:'ignore',windowsHide:true});
+  const system32=path.join(process.env.SystemRoot||'C:\\Windows','System32');
+  const browser=spawn(path.join(system32,'WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-Command',"Start-Process '"+address+"'"],{cwd:system32,stdio:'ignore',windowsHide:true});
   browser.once('error',e=>console.warn('浏览器未自动打开，请手动打开本机地址。('+e.message+')'));
   browser.once('exit',code=>{if(code!==0)console.warn('默认浏览器打开失败，请使用本机地址。')});
   console.log('本机访问地址：'+address);
@@ -42,7 +48,8 @@ const health=(candidate)=>new Promise(resolve=>{
  req.on('error',()=>resolve(null));req.on('timeout',()=>{req.destroy();resolve(null)});
 });
 const compatible=info=>info?.version===version&&info?.dataIdentity===dataIdentity;
-const existing=async()=>compatible(await health(port));
+const existing=async()=>{const info=await health(port);return compatible(info)?info:null};
+const report=(status,info=null)=>console.log(JSON.stringify({status,requestedPort,selectedPort:port,sourceRevision,loadedRevision:info?.runtimeRevision??null,runtimePid:info?.runtimePid??null,readOnly:checkOnly,openBrowser:!noBrowser}));
 const requestedPort=port;
 const candidates=[requestedPort,...Array.from({length:100},(_,i)=>4101+i).filter(n=>n!==requestedPort)];
 const results=[];
@@ -66,13 +73,16 @@ else{
 }
 url='http://'+host+':'+port+'/';
 if(await occupied(port)){
- if(await existing()){
-  console.log('A.Manage 已运行，直接打开现有页面。');
-  openBrowser();
+ const info=await existing();if(info){
+  const same=info.runtimeRevision===sourceRevision;report(same?'existing-current':'existing-runtime-outdated',info);
+  console.log(same?'A.Manage 已运行，复用已确认实例。':'A.Manage 已运行，但加载的运行版本不同于当前源码；保留其进程与服务，待协调维护时更新。');
+  if(!checkOnly)openBrowser();
  }else{
   console.error('端口 '+port+' 已被占用，但未确认是当前 A.Manage 服务。请正常关闭原启动窗口后重试。不会结束其他进程。');
   process.exitCode=1;
  }
+}else if(checkOnly){
+ report('available-no-start');console.log('只读检查完成，未启动服务或打开浏览器。');
 }else{
 const child=spawn(process.execPath,[path.join(root,'server.js')],{cwd:path.dirname(root),stdio:['inherit','inherit','inherit','ipc'],windowsHide:false,env:{...process.env,A_MANAGE_HOST:host,A_MANAGE_PORT:String(port)}});
 let closed=false;
@@ -86,8 +96,9 @@ const ready=await new Promise(resolve=>{
  child.on('message',onMessage);child.once('exit',onExit);child.once('error',onExit);
 });
 if(child.connected)child.disconnect();
-if(ready&&!closed&&await existing()){
- console.log('A.Manage 已就绪：'+url);
+const info=ready&&!closed?await existing():null;
+if(info&&info.runtimePid===child.pid&&info.runtimeRevision===sourceRevision){
+ report('started-current',info);console.log('A.Manage 已就绪：'+url);
  openBrowser();
 }else if(!closed){
  console.error('Web 就绪或 HTTP 健康验证失败，已终止本次启动，避免后台遗留进程。');
