@@ -67,7 +67,7 @@ export class Runner {
  async protectsPid(pid,except){for(const [id,item] of this.live){if(id===except&&!item.job)continue;const pids=await ownedPids(item,true);if(item.job&&!pids)return true;if(pids?.includes(pid))return true}return false}
  async start(s,{internalRestart=false}={}){if((this.restarting.has(s.id)&&!internalRestart)||this.pending.has(s.id)||this.stopping.has(s.id)||this.live.has(s.id))throw fail(409,'服务已启动或正在操作');this.pending.add(s.id);try{if(this.state(s).state==='unknown'&&!s.port&&this.history.has(s.id))throw fail(409,'旧进程状态未确认');const knownPorts=[...new Set([s.port,...(s.expectedPorts||[]),this.history.get(s.id)?.detectedPort,...(this.history.get(s.id)?.network||[]).map(n=>n.port)].filter(Boolean))];const listeners=knownPorts.length?await windowsListeners():null;for(const knownPort of knownPorts)if(await portBusy(knownPort)||listeners?.some(r=>r.port===knownPort))throw fail(409,'端口 '+knownPort+' 已被占用，进程归属未确认，禁止重复启动');
  const command=launchCommand(s);const job=process.platform==='win32'?createOwnedLaunch(command,s.cwd,s.id):null;const child=spawn(job?.executable||command.executable,job?.args||command.args,{cwd:job?path.dirname(jobScript):s.cwd,env:childEnvironment(),windowsVerbatimArguments:job?false:command.windowsVerbatimArguments,windowsHide:true,shell:false,stdio:[job?'pipe':'ignore','pipe','pipe'],detached:Boolean(job)});const item={child,job,state:'starting',startedAt:new Date().toISOString(),lines:[],exitCode:null,detectedPort:null,lastError:null,readiness:'unverified'};this.live.set(s.id,item);if(job)child.stdin.on('error',()=>{});
- const readinessTimer=setInterval(async()=>{if(item.checking||item.state!=='running')return;item.checking=true;try{const result=await checkService(s,this);if(this.live.get(s.id)!==item)return;const next=result.webUrl?'verified-http':result.port.reachable===false?'unreachable':'unverified';if(next!==item.readiness){item.readiness=next;this.emit({type:'state',serviceId:s.id,state:item.state,readiness:next})}}catch{}finally{item.checking=false}},3000);readinessTimer.unref();
+ const readinessTimer=setInterval(async()=>{if(item.checking||item.state!=='running')return;item.checking=true;try{const result=await checkService(s,this);if(this.live.get(s.id)!==item)return;const next=result.health==='partial'?'partial-ports':result.webUrl?'verified-http':result.port.reachable===false?'unreachable':'unverified';if(next!==item.readiness){item.readiness=next;this.emit({type:'state',serviceId:s.id,state:item.state,readiness:next})}}catch{}finally{item.checking=false}},3000);readinessTimer.unref();
  // Buffer stdout/stderr separately: credentials may be split across stream chunks.
  const buffers={stdout:'',stderr:'',error:''};
  const discarding={stdout:false,stderr:false,error:false};
@@ -184,33 +184,37 @@ async function probeHttp(host,port){
  const get=await probeHttpStatus(host,port,'GET');return get>=200&&get<400;
 }
 export async function checkService(service,runner){
- const state=runner.state(service);const number=service.port||state.detectedPort||state.network?.[0]?.port||null;
- const probes=number?await Promise.all(loopbackHosts.map(async host=>({host,reachable:await probeTcp(host,number)}))):[];
- const reachable=number?probes.some(p=>p.reachable):null;
+ const state=runner.state(service);const number=service.port||state.detectedPort||state.network?.[0]?.port||service.expectedPorts?.[0]||null;
+ const expected=[...new Set([service.port,...(service.expectedPorts||[])].filter(Boolean))];
+ const numbers=[...new Set([number,...expected].filter(Boolean))];
+ const probesByPort=new Map(await Promise.all(numbers.map(async n=>[n,await Promise.all(loopbackHosts.map(async host=>({host,reachable:await probeTcp(host,n)})))])));
+ const reachableOf=n=>probesByPort.get(n)?.some(p=>p.reachable)??null;
+ const reachable=reachableOf(number);
  const item=runner.live?.get(service.id);let ownership='unverified',webUrl=null,addresses=[];
  const current=()=>item&&item.child.pid===state.pid&&runner.live.get(service.id)===item&&item.child.exitCode===null&&!item.child.killed;
- if(reachable&&current()){
-  const rows=(await windowsListeners())?.filter(r=>r.port===number);
-  // If any process also listens on this number, ownership remains unverified rather
-  // than supplying an unsafe Web link, even on the other address family.
-  const pids=await ownedPids(item,true);
-  if(ownsListeners(rows,pids)&&current()){
-   ownership=item.job?'verified-job':'verified-direct';addresses=[...new Set(rows.map(r=>r.address))];
-   for(const {host,reachable:ok} of probes){
-    if(!ok||!localHostSupported(rows,host))continue;
-    if(await probeHttp(host,number)){
-     const again=(await windowsListeners())?.filter(r=>r.port===number);
-     if(ownsListeners(again,await ownedPids(item,true))&&localHostSupported(again,host)&&current()){
-      webUrl='http://'+(host.includes(':')?'['+host+']':host)+':'+number+'/';break
-     }
-     // Listener changed while probing: do not claim even initial ownership as current.
-     ownership='unverified';addresses=[];break
-    }
-   }
+ // A single pair of real listener/member snapshots covers all expected ports. Avoid
+ // one PowerShell process per port on the periodic monitor tick.
+ const first=numbers.length&&current()?await windowsListeners():null;
+ const pids=first&&current()?await ownedPids(item,true):null;
+ const rows=first?.filter(r=>r.port===number);
+ let confirmedHost=null;
+ if(reachable&&ownsListeners(rows,pids)&&current()){
+  for(const {host,reachable:ok} of probesByPort.get(number)||[]){
+   if(ok&&localHostSupported(rows,host)&&await probeHttp(host,number)){confirmedHost=host;break}
   }
  }
- const health=state.state==='failed'?'failed':state.state==='stopped'?'stopped':state.state==='unknown'?'unknown':state.state==='running'?(number?(reachable?(webUrl?'healthy':'unknown'):'degraded'):'running-no-port'):'starting';
- return {serviceId:service.id,process:state,port:{number,reachable,ownership,source:service.port?'configured':state.detectedPort?'output':state.network?.[0]?.port?'listener':'unknown'},network:{addresses,configuredPort:service.port||null,detectedPort:state.detectedPort||null},webUrl,candidateUrl:null,health,checkedAt:new Date().toISOString(),note:reachable&&!webUrl?(['verified-direct','verified-job'].includes(ownership)?'已确认本次受控监听进程，但未确认 HTTP 入口':'端口可达，监听进程归属未确认，不提供访问链接'):null};
+ const second=first&&current()?await windowsListeners():null;
+ const againPids=second&&current()?await ownedPids(item,true):null;
+ const owned=n=>current()&&ownsListeners(first?.filter(r=>r.port===n),pids)&&ownsListeners(second?.filter(r=>r.port===n),againPids);
+ const owner=n=>owned(n)?(item.job?'verified-job':'verified-direct'):'unverified';
+ const bound=n=>owned(n)?[...new Set(second.filter(r=>r.port===n).map(r=>r.address))]:[];
+ if(reachable&&owned(number)){
+  ownership=owner(number);addresses=bound(number);
+  if(confirmedHost&&localHostSupported(second.filter(r=>r.port===number),confirmedHost))webUrl='http://'+(confirmedHost.includes(':')?'['+confirmedHost+']':confirmedHost)+':'+number+'/';
+ }
+ const expectedPortChecks=expected.map(n=>({number:n,reachable:reachableOf(n),ownership:owner(n),http:n===number&&Boolean(webUrl)?'verified':'not-verified',addresses:bound(n)}));
+ const health=state.state==='failed'?'failed':state.state==='stopped'?'stopped':state.state==='unknown'?'unknown':state.state==='running'?(number?(reachable?(webUrl?(expectedPortChecks.some(p=>!p.reachable||p.ownership==='unverified')?'partial':'healthy'):'unknown'):'degraded'):'running-no-port'):'starting';
+ return {serviceId:service.id,process:state,port:{number,reachable,ownership,source:service.port?'configured':state.detectedPort?'output':state.network?.[0]?.port?'listener':service.expectedPorts?.length?'expected':'unknown'},network:{addresses,configuredPort:service.port||null,detectedPort:state.detectedPort||null},webUrl,candidateUrl:null,expectedPortChecks,health,checkedAt:new Date().toISOString(),note:reachable&&!webUrl?(['verified-direct','verified-job'].includes(ownership)?'已确认本次受控监听进程，但未确认 HTTP 入口':'端口可达，监听进程归属未确认，不提供访问链接'):null};
 }
 
 

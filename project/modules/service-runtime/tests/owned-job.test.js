@@ -92,3 +92,19 @@ test('Windows timed-out launch cancels and confirms cleanup before same service 
   await normal.start(service);assert.equal(normal.state(service).ownership,'current-job');await normal.stop(service);
  }finally{if(normal.live.has(service.id))await normal.stop(service);await rm(dir,{recursive:true,force:true,maxRetries:8,retryDelay:200})}
 });
+
+test('actual multiport readiness distinguishes primary HTTP from missing and foreign secondary listener',{skip:process.platform!=='win32',timeout:45000},async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-expected-port-'));const runner=new Runner();
+ async function reserve(){const sk=net.createServer();await new Promise((ok,no)=>{sk.once('error',no);sk.listen(0,'127.0.0.1',ok)});const p=sk.address().port;return {sk,p}}
+ const a=await reserve(),b=await reserve();await Promise.all([a,b].map(({sk})=>new Promise(ok=>sk.close(ok))));
+ const s={id:'multiport-health-real-fixture',cwd:d,executable:process.execPath,args:['-e','require("node:http").createServer((q,r)=>r.end("fixture")).listen('+a.p+',"127.0.0.1")'],port:a.p,expectedPorts:[a.p,b.p]};let foreign=null;
+ try{await runner.start(s);let check;for(let i=0;i<15;i++){check=await checkService(s,runner);if(check.webUrl)break;await new Promise(r=>setTimeout(r,100))}
+  assert.equal(check.health,'partial');assert.equal(check.expectedPortChecks[0].http,'verified');assert.equal(check.expectedPortChecks[1].reachable,false);
+  foreign=net.createServer();await new Promise((ok,no)=>{foreign.once('error',no);foreign.listen(b.p,'127.0.0.1',ok)});
+  check=await checkService(s,runner);assert.equal(check.health,'partial');assert.equal(check.expectedPortChecks[1].reachable,true);assert.equal(check.expectedPortChecks[1].ownership,'unverified');
+  await new Promise(ok=>foreign.close(ok));foreign=null;await runner.stop(s);
+  s.args=['-e','const h=require("node:http");h.createServer((q,r)=>r.end("fixture")).listen('+a.p+',"127.0.0.1");h.createServer((q,r)=>r.end("secondary")).listen('+b.p+',"127.0.0.1")'];
+  await runner.start(s);for(let i=0;i<15;i++){check=await checkService(s,runner);if(check.health==='healthy')break;await new Promise(r=>setTimeout(r,100))}
+  assert.equal(check.health,'healthy');assert.deepEqual(check.expectedPortChecks.map(x=>x.ownership),['verified-job','verified-job']);assert.equal(check.expectedPortChecks[1].http,'not-verified');
+ }finally{if(foreign)await new Promise(ok=>foreign.close(ok));if(runner.live.has(s.id))await runner.stop(s);await rm(d,{recursive:true,force:true})}
+});

@@ -91,3 +91,18 @@ actual_workstation:
   source_and_runtime_version_distinction: 'new review-fixed source passes isolated 56/56; actual Manager 4178 retains earlier loaded runtime, no forced restart'
   deployment_or_real_secrets: 'not accessed'
   development_progress_view: 'not implemented; runtime state, network, health and logs available'
+
+# 2026-12-25 authoritative progress / per-port / filtered service logs (offline source stage)
+project_progress_monitor:
+  endpoint: 'GET /api/v1/projects/:projectId/progress'
+  canonical: '进度/当前推进.md or exclusive root README explicit in-project progress filename'
+  actual_readonly_sources:
+    - 'A.News/进度/当前推进.md'
+    - 'A.Growing/进度/当前推进.md'
+    - 'A.Link/进度/2026-12-17_同步工作台重连接.md'
+  preview_boundary: 'bounded text, reject links/conflicts/out-of-project, redact sensitive labeled rows, no writes'
+  runtime_evidence: 'per-expected-port TCP, Job owner and verified HTTP separately; partial if insufficient'
+  service_log: 'current in-memory recent 500, current tab only merged event refresh and filters'
+  tests: '58/58 complete, Node syntax 10, actual isolated formal HTTP and Edge two viewports; synthetic Job stopped'
+  evidence: 'A.dot/manage-progress-multiport-browser-results-20261225.json'
+  running_version: '4178 unchanged prior loaded runtime; new source not applied to existing manager'

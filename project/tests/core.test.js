@@ -267,3 +267,28 @@ test('退役根隔离保留历史登记，拒绝同根/子目录并允许外部�
   const reopened=new Registry(file,{retiredRoots:[retired]});await reopened.load();assert.equal(reopened.projects.length,3);assert.equal(reopened.activeProjects.length,2);assert.equal(reopened.projects.find(p=>p.id===former.id).services[0].id,oldService.id);
  }finally{await rm(d,{recursive:true,force:true})}
 });
+
+test('project progress reads fixed local Markdown only, redacts labeled secret rows, is bounded and read-only',async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-progress-'));
+ try{
+  const r=new Registry(path.join(d,'registry.json'));const p=await r.add({root:d,name:'fixture'});
+  assert.equal((await r.projectProgress(p.id)).status,'missing');
+  await mkdir(path.join(d,'进度'));
+  const file=path.join(d,'进度','当前推进.md');const content='# Phase one\n- delivered real fixture\n- API key=synthetic_secret\n- '+('x'.repeat(15000));
+  await writeFile(file,content);
+  const result=await r.projectProgress(p.id);
+  assert.equal(result.status,'recorded');assert.equal(result.relativePath,'进度/当前推进.md');assert.ok(result.updatedAt);assert.equal(result.truncated,true);
+  assert.deepEqual(result.preview,['# Phase one','- delivered real fixture']);
+  assert.equal((await import('node:fs/promises')).readFile?await (await import('node:fs/promises')).readFile(file,'utf8'):'',content);
+  await assert.rejects(r.projectProgress('../outside'),{status:404});
+  const fs=await import('node:fs/promises');const dated=path.join(d,'进度','2026-12-17_actual.md');
+  await fs.rename(file,dated);await writeFile(path.join(d,'README.md'),'[最新进度](./进度/2026-12-17_actual.md)');
+  const alternateResult=await r.projectProgress(p.id);assert.equal(alternateResult.status,'recorded');assert.equal(alternateResult.relativePath,'进度/2026-12-17_actual.md');
+  await writeFile(file,'# conflicting current');assert.equal((await r.projectProgress(p.id)).status,'blocked');
+  await writeFile(path.join(d,'README.md'),'[最新进度](../outside.md)');assert.equal((await r.projectProgress(p.id)).status,'blocked');
+  await writeFile(path.join(d,'README.md'),'[最新进度](https://example.invalid/progress.md)');assert.equal((await r.projectProgress(p.id)).status,'blocked');
+  await rm(path.join(d,'README.md'));
+  await rm(path.join(d,'进度'),{recursive:true,force:true});const alternate=path.join(d,'alternate');await mkdir(alternate);await writeFile(path.join(alternate,'当前推进.md'),'# should not read');await (await import('node:fs/promises')).symlink(alternate,path.join(d,'进度'),'junction');
+  const blocked=await r.projectProgress(p.id);assert.equal(blocked.status,'blocked');assert.deepEqual(blocked.preview,[]);
+ }finally{await rm(d,{recursive:true,force:true})}
+});
