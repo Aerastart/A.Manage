@@ -7,9 +7,10 @@ import crypto from 'node:crypto';
 import {promises as fs} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {Registry} from '../modules/project-registry/service.js';
-import {Runner,checkService,serviceCommandKey,projectPortRelease} from '../modules/service-runtime/service.js';
+import {Runner,checkService,serviceCommandKey,projectPortRelease,observePreviousJob} from '../modules/service-runtime/service.js';
 import {createCodeScan} from '../modules/code-scan/service.js';
 import {fail,sanitize,rootPath,runtimeRevision} from './shared.js';
+import {OperationAudit} from '../modules/activity-log/service.js';
 const {inspect,suggestServices}=createCodeScan({rootPath,serviceCommandKey});
 import {loadModuleCatalog} from './module-loader.js';
 const here=path.dirname(fileURLToPath(import.meta.url));
@@ -37,6 +38,7 @@ const retiredRoots=['A.Navigation','A.Toolset','A.Blog'].map(name=>path.join(eco
 const registry=new Registry(path.join(data,'registry.json'),{retiredRoots});try{await registry.load()}catch(e){throw new Error('启动阶段：读取项目登记失败：'+e.message,{cause:e})}
 const version=JSON.parse(await fs.readFile(path.resolve(here,'../package.json'),'utf8')).version;
 const loadedRevision=await runtimeRevision(path.resolve(here,'..'));
+const operationAudit=new OperationAudit(data);await operationAudit.load();
 const runner=new Runner();
 const execFileAsync=promisify(execFile);
 let pickerBusy=false;
@@ -60,6 +62,11 @@ const host=process.env.A_MANAGE_HOST||'127.0.0.1';const port=Number(process.env.
 if(host!=='127.0.0.1'&&host!=='::1')throw new Error('首期仅允许回环地址监听，远程访问需要单独安全设计');
 const batchJobs=new Map();const operations=new Map();const inFlight=new Map();const serviceLocks=new Set();const batchReservations=new Set();
 
+async function recordedOperation(id,action,operationId=crypto.randomUUID()){
+ const {project,service}=registry.find(id);const meta={operationId,projectId:project.id,serviceId:id,action,runtimeRevision:loadedRevision};
+ try{const result=await runner[action](service);const ok=!['failed'].includes(result.state);await operationAudit.record({...meta,ok,outcome:ok?(['running','stopped'].includes(result.state)?result.state:'accepted'):'failed'});return result}
+ catch(e){await operationAudit.record({...meta,ok:false,outcome:'rejected'});throw e}
+}
 async function locked(id,fn,{batch=false}={}){if(serviceLocks.has(id)||(!batch&&batchReservations.size>0))throw fail(409,'服务正在操作');if(serviceLocks.size>=4)throw fail(409,'全局操作并发已达上限，请稍后重试');serviceLocks.add(id);try{return await fn()}finally{serviceLocks.delete(id)}}
 // Validate the allowlisted assets at startup; requests read the current files.
 for(const name of ['index.html','app.js','style.css']){try{await fs.readFile(path.join(web,name))}catch(e){throw new Error('启动阶段：加载 Web 资源 '+name+' 失败：'+e.message,{cause:e})}}
@@ -79,7 +86,7 @@ const route=async(req,res)=>{
  const authority=String(req.headers.host||'');if(!['127.0.0.1:'+port,'localhost:'+port,'[::1]:'+port].includes(authority))throw fail(403,'只允许本机地址访问');
  const u=new URL(req.url,'http://localhost');const url=u.pathname;const method=req.method;
  if(url==='/healthz'&&method==='GET'){
-  return json(res,200,{status:'ok',application:'A.Manage',mode:'local-development',version,dataIdentity,runtimeRevision:loadedRevision,runtimePid:process.pid,features:['project-progress','expected-port-checks','progress-overview','runtime-batch-check']});
+  return json(res,200,{status:'ok',application:'A.Manage',mode:'local-development',version,dataIdentity,runtimeRevision:loadedRevision,runtimePid:process.pid,features:['project-progress','expected-port-checks','progress-overview','runtime-batch-check','operation-audit','prior-job-observation']});
  }
  if(url.startsWith('/api/')){
  if(!originOK(req))throw fail(403,'Origin 不允许');
@@ -87,6 +94,7 @@ const route=async(req,res)=>{
  if((url==='/api/v1/pick-directory'||url==='/api/v1/pick-executable')&&method==='POST'){
  const directory=url.endsWith('directory');return json(res,200,await pickPath(directory));
  }
+ if(url==='/api/v1/operation-audit'&&method==='GET')return json(res,200,operationAudit.snapshot());
  if(url==='/api/v1/workspace'&&method==='GET')return json(res,200,{categories:registry.categories,groups:registry.activeGroups});
  if(url==='/api/v1/workspace'&&method==='PUT'){const result=await registry.updateWorkspace(await read(req));invalidate();return json(res,200,result)}
  if(url==='/api/v1/batch'&&method==='POST'){
@@ -102,7 +110,7 @@ const route=async(req,res)=>{
  for(const id of ids)batchReservations.add(id);
  const job={signature,done:false};job.promise=Promise.resolve().then(async()=>{
  const results=new Array(ids.length);let cursor=0;
- await Promise.all(Array.from({length:Math.min(4,ids.length)},async()=>{while(cursor<ids.length){const index=cursor++,id=ids[index];try{results[index]={id,ok:true,result:await locked(id,()=>runner[b.action](registry.find(id).service),{batch:true})}}catch(e){results[index]={id,ok:false,error:sanitize(e.message)}}}}));
+ await Promise.all(Array.from({length:Math.min(4,ids.length)},async()=>{while(cursor<ids.length){const index=cursor++,id=ids[index];try{results[index]={id,ok:true,result:await locked(id,()=>recordedOperation(id,b.action),{batch:true})}}catch(e){results[index]={id,ok:false,error:sanitize(e.message)}}}}));
  invalidate();return {results};
  }).finally(()=>{for(const id of ids)batchReservations.delete(id);job.done=true});batchJobs.set(key,job);return json(res,200,await job.promise);
  }
@@ -127,12 +135,13 @@ const route=async(req,res)=>{
  m=url.match(/^\/api\/v1\/projects\/([^/]+)\/progress$/);if(m&&method==='GET')return json(res,200,{progress:await registry.projectProgress(m[1])});
  m=url.match(/^\/api\/v1\/projects\/([^/]+)\/suggestions$/);if(m&&method==='GET'){const p=registry.activeProjects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');const data=await suggestServices(p.root);return json(res,200,{...data,suggestions:data.suggestions.filter(item=>!p.services.some(s=>serviceCommandKey(s)===serviceCommandKey(item)))})}
  m=url.match(/^\/api\/v1\/projects\/([^/]+)\/scan$/);if(m&&method==='POST'){const p=registry.activeProjects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');return json(res,200,{report:await inspect(p.root)})}
+ m=url.match(/^\/api\/v1\/services\/([^/]+)\/prior-job$/);if(m&&method==='GET'){const {service}=registry.find(m[1]);return json(res,200,{observation:await observePreviousJob(service,runner)})}
  m=url.match(/^\/api\/v1\/services\/([^/]+)\/(logs|check)$/);if(m&&method==='GET'){const {service}=registry.find(m[1]);return json(res,200,m[2]==='logs'?{logs:runner.logs(service)}:{check:await checkService(service,runner)})}
  m=url.match(/^\/api\/v1\/services\/([^/]+)\/release-port$/);if(m&&(method==='GET'||method==='POST'))return locked(m[1],async()=>{const {service}=registry.find(m[1]);const project=registry.projects.find(p=>p.services.some(x=>x.id===service.id));if(runner.pending.has(service.id)||runner.stopping.has(service.id)||runner.restarting.has(service.id))throw fail(409,'服务正在操作');const port=service.port||runner.state(service).detectedPort;if(!port)throw fail(409,'请先配置实际占用端口');if(registry.projects.some(p=>p.services.some(x=>x.id!==service.id&&(x.port===port||runner.state(x).network?.some(n=>n.port===port)))))throw fail(409,'端口与其他登记服务冲突');const expected=method==='POST'?await read(req):null;if(method==='POST'&&(!expected||expected.port!==port||!Number.isInteger(expected.pid)||typeof expected.stamp!=='string'||typeof expected.executable!=='string'||typeof expected.manualConfirmed!=='boolean'))throw fail(400,'需要确认监听进程身份');if(runner.live.get(service.id)?.job?.ready)throw fail(409,'此服务由当前管理器独占 Job 控制，请使用停止操作释放端口');if(expected&&await runner.protectsPid(expected.pid,service.id))throw fail(409,'监听进程属于其他受控服务或其归属暂不可核验');const result=await projectPortRelease({...service,port},project.root,expected);if(expected){if(portRefresh)await portRefresh;await refreshPortObservations();invalidate()}return json(res,200,{result})});
  m=url.match(/^\/api\/v1\/services\/([^/]+)\/operations$/);if(m&&method==='POST'){const b=await read(req);if(!['start','stop','restart'].includes(b.action))throw fail(400,'无效操作');const key=String(req.headers['idempotency-key']||'');if(!/^[a-zA-Z0-9_-]{8,100}$/.test(key))throw fail(400,'缺少有效 Idempotency-Key');const scope=m[1]+':'+key;
  const existing=operations.get(scope);if(existing){if(existing.action!==b.action)throw fail(409,'幂等键已用于其他操作');return json(res,200,existing)}
  const pending=inFlight.get(scope);if(pending){if(pending.action!==b.action)throw fail(409,'幂等键已用于其他操作');return json(res,202,await pending.promise)}
- const job={action:b.action,promise:locked(m[1],async()=>{const {service}=registry.find(m[1]);const result={operationId:crypto.randomUUID(),serviceId:m[1],action:b.action,result:await runner[b.action](service)};operations.set(scope,result);if(operations.size>5000)operations.delete(operations.keys().next().value);return result})};
+ const job={action:b.action,promise:locked(m[1],async()=>{const result={operationId:crypto.randomUUID(),serviceId:m[1],action:b.action};result.result=await recordedOperation(m[1],b.action,result.operationId);operations.set(scope,result);if(operations.size>5000)operations.delete(operations.keys().next().value);return result})};
  inFlight.set(scope,job);
  try{return json(res,202,await job.promise)}finally{inFlight.delete(scope)}}
  if(url==='/api/v1/events'&&method==='GET'){res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache, no-transform','connection':'keep-alive'});res.write(': connected\n\n');const cb=e=>{if(!res.write('data: '+JSON.stringify(e)+'\n\n'))res.destroy()};runner.subscribers.add(cb);const timer=setInterval(()=>{if(!res.write(': heartbeat\n\n'))res.destroy()},15000);res.on('close',()=>{clearInterval(timer);runner.subscribers.delete(cb)});return}

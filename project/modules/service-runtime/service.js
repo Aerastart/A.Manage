@@ -39,8 +39,9 @@ export function launchCommand(service,platform=process.platform){
 const jobScript=fileURLToPath(new URL('./win-job.ps1',import.meta.url));
 const trustedPowerShell=path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
 function windowsQuote(v){return '"'+String(v).replace(/(\\*)"/g,'$1$1\\"').replace(/(\\+)$/g,'$1$1')+'"'}
+function stableJobName(serviceId){return 'Local\\AManage-'+createHash('sha256').update(String(serviceId)).digest('hex').slice(0,32)}
 function createOwnedLaunch(command,cwd,serviceId){
- const nonce=randomUUID().replaceAll('-',''),name='Local\\AManage-'+createHash('sha256').update(String(serviceId)).digest('hex').slice(0,32);
+ const nonce=randomUUID().replaceAll('-',''),name=stableJobName(serviceId);
  const cmd=[windowsQuote(command.executable),...command.args.map(v=>command.windowsVerbatimArguments?v:windowsQuote(v))].join(' ');
  const payload=Buffer.from(JSON.stringify({app:command.executable,cmd,cwd,nonce}),'utf8').toString('base64');
  return {name,marker:'AMJOB_READY_'+nonce,executable:process.execPath,args:[fileURLToPath(new URL('./win-job-host.mjs',import.meta.url)),name,payload]};
@@ -53,6 +54,15 @@ async function jobMembers(item,{fresh=false}={}){
  if(value&&value.some(v=>!Number.isInteger(v)||v<=0))return null;
  item.job.members={at:Date.now(),value};return value;
  }catch{return null}
+}
+// Explicit read-only historical observation. A name match is not authentication,
+ // does not restore the old private control pipe, and never returns a PID to stop.
+export async function observePreviousJob(service,runner){
+ if(process.platform!=='win32')return {status:'unsupported',memberCount:null,controlGranted:false};
+ if(runner.live.has(service.id))return {status:'current-instance-record',memberCount:null,controlGranted:false};
+ const members=await jobMembers({job:{name:stableJobName(service.id)}},{fresh:true});
+ if(members===null)return {status:'unknown',memberCount:null,controlGranted:false};
+ return {status:members.length?'observed-uncontrolled':'not-observed',memberCount:members.length,controlGranted:false};
 }
 async function ownedPids(item,fresh=false){
  if(!item||!item.child.pid||item.child.exitCode!==null||item.child.killed)return null;

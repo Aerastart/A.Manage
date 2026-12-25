@@ -10,12 +10,14 @@
   ],
   "permissionBoundary": "Uses only existing host events/errors; renders textContent, no external operation or persisted secrets.",
   "dependencies": [
-    "Existing host event stream"
+    "Existing host event stream",
+    "./service.js"
   ],
   "verification": [
-    "tests/contract.test.js"
+    "tests/contract.test.js",
+    "tests/audit.test.js"
   ],
-  "dataBoundary": "Bounded in-memory view, no new storage.",
+  "dataBoundary": "Bounded in-memory raw-view; local persistent non-sensitive lifecycle metadata only, 500 rows/7 days, fail closed on corrupt audit.",
   "hostAsset": "/modules/activity-log.js",
   "releaseScope": "unassigned",
   "contractVersion": "1.0.0"
