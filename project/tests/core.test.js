@@ -208,3 +208,22 @@ test('历史组合悬空引用拒绝加载且保留原文件',async()=>{
  const d=await mkdtemp(path.join(os.tmpdir(),'am-invalid-group-'));
  try{const file=path.join(d,'registry.json');const raw=JSON.stringify({schema:1,projects:[],categories:[],groups:[{name:'old',services:['missing']}]});await writeFile(file,raw);const r=new Registry(file);await assert.rejects(r.load(),/组合记录无效/);const {readFile}=await import('node:fs/promises');assert.equal(await readFile(file,'utf8'),raw)}finally{await rm(d,{recursive:true,force:true})}
 });
+
+
+test('direct registry saves persist queued snapshots in order and recover from a failed write',async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-'));
+ try {
+  const file=path.join(d,'registry.json'),r=new Registry(file);
+  await r.add({root:d,name:'original'});
+  r.projects[0].name='first';const first=r.save();
+  r.projects[0].name='second';const second=r.save();
+  await Promise.all([first,second]);
+  const loaded=new Registry(file);await loaded.load();assert.equal(loaded.projects[0].name,'second');
+  const blocked=path.join(d,'not-directory');await writeFile(blocked,'blocker');
+  r.file=path.join(blocked,'registry.json');const failed=r.save();
+  r.file=file;r.projects[0].name='recovered';const recovered=r.save();
+  const result=await Promise.allSettled([failed,recovered]);assert.equal(result[0].status,'rejected');assert.equal(result[1].status,'fulfilled');
+  const final=new Registry(file);await final.load();assert.equal(final.projects[0].name,'recovered');
+  const {readdir}=await import('node:fs/promises');assert.ok(!(await readdir(d)).some(n=>n.endsWith('.tmp')));
+ }finally{await rm(d,{recursive:true,force:true})}
+});

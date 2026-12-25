@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import {rootPath,fail,id} from '../../src/shared.js';
 import {serviceCommandKey} from '../service-runtime/service.js';
 export class Registry {
- constructor(file){this.file=file;this.projects=[];this.categories=[];this.groups=[];this.writeQueue=Promise.resolve()}
+ constructor(file){this.file=file;this.projects=[];this.categories=[];this.groups=[];this.writeQueue=Promise.resolve();this.saveQueue=Promise.resolve()}
  mutate(fn){const task=this.writeQueue.then(fn);this.writeQueue=task.catch(()=>{});return task}
  async load(){
  let raw;try{raw=await fs.readFile(this.file,'utf8')}catch(e){if(e.code==='ENOENT')return;throw e}
@@ -19,7 +19,25 @@ export class Registry {
  for(const s of p.services){if(!s||!valid(s.id)||services.has(s.id)||!valid(s.name)||!valid(s.cwd)||!path.isAbsolute(s.cwd)||!valid(s.executable)||/[\r\n\0]/.test(s.executable)||!Array.isArray(s.args)||s.args.length>64||s.args.some(a=>typeof a!=='string'||a.length>4096)||s.port!=null&&(!Number.isInteger(s.port)||s.port<1||s.port>65535))throw Error('服务记录无效或重复');const rel=path.relative(p.root,s.cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw Error('服务目录超出项目范围');services.add(s.id)}}
  if(groups.some(g=>!g||!valid(g.name)||!Array.isArray(g.services)||g.services.some(id=>typeof id!=='string'||!services.has(id)))||new Set(groups.map(g=>g.name)).size!==groups.length)throw Error('组合记录无效');
  }
- async save(){this.validate({schema:1,projects:this.projects,categories:this.categories,groups:this.groups});await fs.mkdir(path.dirname(this.file),{recursive:true});const temp=this.file+'.'+process.pid+'.'+crypto.randomUUID()+'.tmp';try{await fs.writeFile(temp,JSON.stringify({schema:1,projects:this.projects,categories:this.categories,groups:this.groups},null,2),{mode:0o600});await fs.rename(temp,this.file)}catch(e){await fs.rm(temp,{force:true}).catch(()=>{});throw e}}
+ async save(){
+  const snapshot={schema:1,projects:this.projects,categories:this.categories,groups:this.groups};
+  this.validate(snapshot);
+  const payload=JSON.stringify(snapshot,null,2),file=this.file;
+  const task=this.saveQueue.then(async()=>{
+   await fs.mkdir(path.dirname(file),{recursive:true});
+   const temp=file+'.'+process.pid+'.'+crypto.randomUUID()+'.tmp';
+   try{
+    await fs.writeFile(temp,payload,{mode:0o600});
+    // Windows antivirus/indexing and concurrent file handles may briefly prevent replacement.
+    for(let attempt=0;;attempt++){
+     try{await fs.rename(temp,file);break}
+     catch(e){if(process.platform!=='win32'||!['EPERM','EBUSY','EACCES'].includes(e.code)||attempt>=3)throw e;await new Promise(resolve=>setTimeout(resolve,15*(2**attempt)))}
+    }
+   }catch(e){await fs.rm(temp,{force:true}).catch(()=>{});throw e}
+  });
+  this.saveQueue=task.catch(()=>{});
+  return task;
+ }
  async add(input){const root=await rootPath(input.root);return this.mutate(async()=>{if(this.projects.some(p=>p.root.toLowerCase()===root.toLowerCase()))throw fail(409,'项目已登记');const category=input.category??null;if(category!==null&&!this.categories.includes(category))throw fail(400,'分类不存在');const project={category,id:id(),name:String(input.name||(path.basename(root).toLowerCase()==='project'?path.basename(path.dirname(root)):path.basename(root))).slice(0,100),root,services:[],createdAt:new Date().toISOString()};this.projects.push(project);try{await this.save()}catch(e){this.projects.splice(this.projects.indexOf(project),1);throw e}return project})}
  async addService(projectId,input){const cwd=await rootPath(input.cwd||this.projects.find(x=>x.id===projectId)?.root||'');return this.mutate(async()=>{const p=this.projects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');const rel=path.relative(p.root,cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw fail(400,'服务工作目录必须位于项目根目录内');if(typeof input.executable!=='string'||!input.executable.trim()||/[\r\n\0]/.test(input.executable))throw fail(400,'可执行文件无效');if(!Array.isArray(input.args)||input.args.some(a=>typeof a!=='string'||a.length>4096)||input.args.length>64)throw fail(400,'参数无效');if(p.services.some(s=>serviceCommandKey(s)===serviceCommandKey({...input,cwd})))throw fail(409,'相同启动入口已登记');const s={id:id(),name:String(input.name||input.executable).slice(0,100),cwd,executable:input.executable,args:input.args,port:Number.isInteger(input.port)&&input.port>0&&input.port<65536?input.port:null,createdAt:new Date().toISOString()};p.services.push(s);try{await this.save()}catch(e){p.services.splice(p.services.indexOf(s),1);throw e}return s})}
  async updateWorkspace(input){
