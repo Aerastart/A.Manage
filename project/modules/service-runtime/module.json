@@ -15,14 +15,18 @@
     "projectPortRelease"
   ],
   "dependencies": [
-    "../../src/shared.js"
+    "../../src/shared.js",
+    "win-job-host.mjs",
+    "win-job.ps1",
+    "win-job.cs"
   ],
-  "permissionBoundary": "Current managed process ownership required; both address families and repeated listener ownership confirmed before HTTP links; no forced termination or automatic adoption of externally owned processes.",
-  "dataBoundary": "Existing in-memory runtime state and log buffers; no schema change.",
+  "permissionBoundary": "Direct handle or unique Windows Job owned by current manager; explicit stop via its private control pipe only; no new manager adoption or arbitrary PID termination. HTTP link requires repeated current direct/Job listener ownership.",
+  "dataBoundary": "Source startup and temporary in-memory log relay; no plaintext log persistence; optional expectedPorts in existing registry schema; no real data migration.",
   "verification": [
     "tests/contract.test.js",
     "../../tests/core.test.js",
-    "tests/ipv6-lifecycle.test.js"
+    "tests/ipv6-lifecycle.test.js",
+    "tests/owned-job.test.js"
   ],
   "releaseScope": "unassigned",
   "contractVersion": "1.0.0"

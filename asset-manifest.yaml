@@ -50,3 +50,16 @@ ipv6_runtime_verification:
   status: '48/48 Node22 tests, syntax checks, real HTTP start/restart/stop, two Edge viewport checks'
   database: not applicable
   real_registry_or_other_services: not accessed
+
+# 2026-12-25 核心管理隔离核验；未改动正式登记或实际核心服务
+owned_windows_job:
+  paths:
+    - 'project/modules/service-runtime/win-job-host.mjs'
+    - 'project/modules/service-runtime/win-job.ps1'
+    - 'project/modules/service-runtime/win-job.cs'
+  dependencies: 'registered Node22 plus Windows built-in PowerShell/.NET/Job Object APIs; no new package installation'
+  verification: '52/52 automated tests; explicitly controlled synthetic Job stop and restart; manager process exit persistence and no re-adoption; real browser fixtures at 1366x768 and 740x900'
+  fixture: 'E:\AI\temp\A.Manage\ (temporary isolated synthetic registries only, closed/removed)'
+  actual_discovery: 'A.News:3302; A.Growing:3102/3103; A.Link:3750 installed console entry'
+  real_registry: 'not accessed or modified'
+  real_service_and_database: 'not started, stopped or modified'
