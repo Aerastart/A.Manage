@@ -31,7 +31,10 @@ if(instanceGuard){
  instanceGuard.on('error',e=>{console.error('实例锁异常：'+e.message);process.exit(1)});
  instanceGuard.unref();
 }
-const registry=new Registry(path.join(data,'registry.json'));try{await registry.load()}catch(e){throw new Error('启动阶段：读取项目登记失败：'+e.message,{cause:e})}
+// These three repository roots were retired by the ecosystem owner; scope to this installation's sibling repository roots, not arbitrary projects with the same names.
+const ecosystemRoot=path.resolve(here,'../../..');
+const retiredRoots=['A.Navigation','A.Toolset','A.Blog'].map(name=>path.join(ecosystemRoot,name));
+const registry=new Registry(path.join(data,'registry.json'),{retiredRoots});try{await registry.load()}catch(e){throw new Error('启动阶段：读取项目登记失败：'+e.message,{cause:e})}
 const version=JSON.parse(await fs.readFile(path.resolve(here,'../package.json'),'utf8')).version;
 const runner=new Runner();
 const execFileAsync=promisify(execFile);
@@ -63,10 +66,10 @@ for(const name of ['index.html','app.js','style.css']){try{await fs.readFile(pat
 let portRefresh=null;
 function refreshPortObservations(){
  if(portRefresh)return portRefresh;
- portRefresh=runner.observePorts(registry.projects.flatMap(p=>p.services)).finally(()=>{portRefresh=null});
+ portRefresh=runner.observePorts(registry.activeProjects.flatMap(p=>p.services)).finally(()=>{portRefresh=null});
  return portRefresh;
 }
-let snapshot=null;const invalidate=()=>{snapshot=null};const projectsSnapshot=()=>snapshot??=registry.projects.map(p=>({...p,services:p.services.map(s=>({...s,runtime:runner.state(s)}))}));
+let snapshot=null;const invalidate=()=>{snapshot=null};const projectsSnapshot=()=>snapshot??=registry.activeProjects.map(p=>({...p,services:p.services.map(s=>({...s,runtime:runner.state(s)}))}));
 runner.subscribers.add(e=>{if(e.type==='state'||e.type==='port')invalidate()});
 const json=(res,status,obj)=>{res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(JSON.stringify(obj))};
 const read=async req=>{let s='';for await(const b of req){s+=b;if(s.length>64*1024)throw fail(413,'请求过大')}try{return JSON.parse(s||'{}')}catch{throw fail(400,'JSON 格式错误')}};
@@ -83,7 +86,7 @@ const route=async(req,res)=>{
  if((url==='/api/v1/pick-directory'||url==='/api/v1/pick-executable')&&method==='POST'){
  const directory=url.endsWith('directory');return json(res,200,await pickPath(directory));
  }
- if(url==='/api/v1/workspace'&&method==='GET')return json(res,200,{categories:registry.categories,groups:registry.groups});
+ if(url==='/api/v1/workspace'&&method==='GET')return json(res,200,{categories:registry.categories,groups:registry.activeGroups});
  if(url==='/api/v1/workspace'&&method==='PUT'){const result=await registry.updateWorkspace(await read(req));invalidate();return json(res,200,result)}
  if(url==='/api/v1/batch'&&method==='POST'){
  const b=await read(req);if(!['start','stop','restart'].includes(b.action)||!Array.isArray(b.services)||!b.services.length||b.services.length>200||b.services.some(s=>typeof s!=='string'))throw fail(400,'批量操作无效');
@@ -106,11 +109,11 @@ const route=async(req,res)=>{
  if(url==='/api/v1/projects'&&method==='POST'){const project=await registry.add(await read(req));invalidate();return json(res,201,{project})}
  let m=url.match(/^\/api\/v1\/projects\/([^/]+)\/services$/);if(m&&method==='POST'){const service=await registry.addService(m[1],await read(req));invalidate();return json(res,201,{service})}
  m=url.match(/^\/api\/v1\/projects\/([^/]+)$/);if(m&&method==='PATCH'){const b=await read(req);const project=await registry.renameProject(m[1],b.name);invalidate();return json(res,200,{project})}
- if(m&&method==='DELETE'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');const result=await registry.removeProject(m[1],current=>{for(const s of current.services)if(serviceLocks.has(s.id)||batchReservations.has(s.id)||runner.live.has(s.id)||runner.pending.has(s.id)||runner.stopping.has(s.id)||runner.restarting.has(s.id))throw fail(409,'项目存在运行中或正在操作的服务，请先停止服务再取消登记')});invalidate();return json(res,200,result)}
+ if(m&&method==='DELETE'){const p=registry.activeProjects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');const result=await registry.removeProject(m[1],current=>{for(const s of current.services)if(serviceLocks.has(s.id)||batchReservations.has(s.id)||runner.live.has(s.id)||runner.pending.has(s.id)||runner.stopping.has(s.id)||runner.restarting.has(s.id))throw fail(409,'项目存在运行中或正在操作的服务，请先停止服务再取消登记')});invalidate();return json(res,200,result)}
  m=url.match(/^\/api\/v1\/services\/([^/]+)$/);if(m&&method==='PATCH')return locked(m[1],async()=>{const {service}=registry.find(m[1]);if(runner.live.has(service.id)||runner.pending.has(service.id)||runner.restarting.has(service.id)||['starting','running','stopping'].includes(runner.state(service).state))throw fail(409,'请先停止服务，再编辑启动配置');const result=await registry.updateService(m[1],await read(req));invalidate();return json(res,200,{service:result})});
  if(m&&method==='DELETE')return locked(m[1],async()=>{const {service}=registry.find(m[1]);if(runner.live.has(service.id)||runner.pending.has(service.id)||runner.restarting.has(service.id)||['starting','running','stopping'].includes(runner.state(service).state))throw fail(409,'服务仍在运行，拒绝取消登记');const result=await registry.removeService(m[1]);invalidate();return json(res,200,result)});
- m=url.match(/^\/api\/v1\/projects\/([^/]+)\/suggestions$/);if(m&&method==='GET'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');const data=await suggestServices(p.root);return json(res,200,{...data,suggestions:data.suggestions.filter(item=>!p.services.some(s=>serviceCommandKey(s)===serviceCommandKey(item)))})}
- m=url.match(/^\/api\/v1\/projects\/([^/]+)\/scan$/);if(m&&method==='POST'){const p=registry.projects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');return json(res,200,{report:await inspect(p.root)})}
+ m=url.match(/^\/api\/v1\/projects\/([^/]+)\/suggestions$/);if(m&&method==='GET'){const p=registry.activeProjects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');const data=await suggestServices(p.root);return json(res,200,{...data,suggestions:data.suggestions.filter(item=>!p.services.some(s=>serviceCommandKey(s)===serviceCommandKey(item)))})}
+ m=url.match(/^\/api\/v1\/projects\/([^/]+)\/scan$/);if(m&&method==='POST'){const p=registry.activeProjects.find(p=>p.id===m[1]);if(!p)throw fail(404,'项目不存在');return json(res,200,{report:await inspect(p.root)})}
  m=url.match(/^\/api\/v1\/services\/([^/]+)\/(logs|check)$/);if(m&&method==='GET'){const {service}=registry.find(m[1]);return json(res,200,m[2]==='logs'?{logs:runner.logs(service)}:{check:await checkService(service,runner)})}
  m=url.match(/^\/api\/v1\/services\/([^/]+)\/release-port$/);if(m&&(method==='GET'||method==='POST'))return locked(m[1],async()=>{const {service}=registry.find(m[1]);const project=registry.projects.find(p=>p.services.some(x=>x.id===service.id));if(runner.pending.has(service.id)||runner.stopping.has(service.id)||runner.restarting.has(service.id))throw fail(409,'服务正在操作');const port=service.port||runner.state(service).detectedPort;if(!port)throw fail(409,'请先配置实际占用端口');if(registry.projects.some(p=>p.services.some(x=>x.id!==service.id&&(x.port===port||runner.state(x).network?.some(n=>n.port===port)))))throw fail(409,'端口与其他登记服务冲突');const expected=method==='POST'?await read(req):null;if(method==='POST'&&(!expected||expected.port!==port||!Number.isInteger(expected.pid)||typeof expected.stamp!=='string'||typeof expected.executable!=='string'||typeof expected.manualConfirmed!=='boolean'))throw fail(400,'需要确认监听进程身份');if(expected&&[...runner.live].some(([id,item])=>id!==service.id&&item.child.pid===expected.pid))throw fail(409,'监听进程属于其他受控服务');const result=await projectPortRelease({...service,port},project.root,expected);if(expected){if(portRefresh)await portRefresh;await refreshPortObservations();invalidate()}return json(res,200,{result})});
  m=url.match(/^\/api\/v1\/services\/([^/]+)\/operations$/);if(m&&method==='POST'){const b=await read(req);if(!['start','stop','restart'].includes(b.action))throw fail(400,'无效操作');const key=String(req.headers['idempotency-key']||'');if(!/^[a-zA-Z0-9_-]{8,100}$/.test(key))throw fail(400,'缺少有效 Idempotency-Key');const scope=m[1]+':'+key;

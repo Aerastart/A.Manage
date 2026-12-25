@@ -250,3 +250,20 @@ test('direct registry saves persist queued snapshots in order and recover from a
   const {readdir}=await import('node:fs/promises');assert.ok(!(await readdir(d)).some(n=>n.endsWith('.tmp')));
  }finally{await rm(d,{recursive:true,force:true})}
 });
+
+test('退役根隔离保留历史登记，拒绝同根/子目录并允许外部同名项目',async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-retired-'));
+ try{
+  const retired=path.join(d,'ecosystem','A.Navigation'),external=path.join(d,'external','A.Navigation'),news=path.join(d,'ecosystem','A.News');
+  for(const p of [path.join(retired,'project'),external,news])await mkdir(p,{recursive:true});
+  const file=path.join(d,'registry.json'),old=new Registry(file);const former=await old.add({root:retired});
+  const oldService=await old.addService(former.id,{executable:process.execPath,args:['--version']});
+  const current=await old.add({root:news});const good=await old.addService(current.id,{executable:process.execPath,args:['--version']});
+  await old.updateWorkspace({categories:[],groups:[{name:'mixed',services:[oldService.id,good.id]}],assignments:old.projects.map(p=>({id:p.id,category:null}))});
+  const reg=new Registry(file,{retiredRoots:[retired]});await reg.load();
+  assert.deepEqual(reg.activeProjects.map(p=>p.id),[current.id]);assert.deepEqual(reg.activeGroups[0].services,[good.id]);assert.equal(reg.projects.length,2);
+  assert.throws(()=>reg.find(oldService.id),{status:410});await assert.rejects(reg.add({root:path.join(retired,'project')}),{status:410});
+  await reg.add({root:external});await reg.updateWorkspace({categories:[],groups:reg.activeGroups,assignments:reg.activeProjects.map(p=>({id:p.id,category:null}))});
+  const reopened=new Registry(file,{retiredRoots:[retired]});await reopened.load();assert.equal(reopened.projects.length,3);assert.equal(reopened.activeProjects.length,2);assert.equal(reopened.projects.find(p=>p.id===former.id).services[0].id,oldService.id);
+ }finally{await rm(d,{recursive:true,force:true})}
+});
