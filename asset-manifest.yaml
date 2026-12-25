@@ -28,6 +28,12 @@ resources:
     name: code-scan
     path: "E:\\A\\A.Manage\\project\\modules\\code-scan"
     verified: true
-notes: "2026-12-25 Node22.16.0 语法及40/40回归通过；隔离临时数据实际HTTP五入口200并与基线一致，登记201。不代表正式实例、浏览器视觉、完整生命周期或安全验收。用户使用独立同步工具，不要求 Git 工作目录。"
+  - kind: module
+    name: activity-log
+    path: "E:\\A\\A.Manage\\project\\modules\\activity-log"
+    verified: true
+notes: "2026-12-25 Node22.16.0 当前本地回归44/44、JS语法10/10；此前日志中心HTTP与Edge验收按用户/当前推进记录。新增module-loader尚未进行正式HTTP/Edge启动验收；不代表完整生命周期或正式综合验收。用户使用独立A.Sync备份，不要求Git工作目录。"
 
 # 2026-12-25 readiness: existing web/assets and runtime untouched; module = activity-log; actual HTTP and Edge validation using isolated temporary registry.
+
+# 2026-12-25 用户要求唯一入口：旧聚合 core.js 经全部实际调用连接和实测后归档；现有模块装配加载器、service入口、实际活动日志资产以及运行数据路径均不变。隔离临时登记的HTTP/Edge验收见当前推进。

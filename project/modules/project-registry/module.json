@@ -17,5 +17,7 @@
   "verification": [
     "../../tests/core.test.js",
     "../service-runtime/tests/contract.test.js"
-  ]
+  ],
+  "releaseScope": "unassigned",
+  "contractVersion": "1.0.0"
 }

@@ -57,7 +57,6 @@
 Set-Location '【用户核验的 A.Manage 正式仓库路径】\project'
 node --version
 node --check .\src\server.js
-node --check .\src\core.js
 node --check .\web\app.js
 node --test .\tests\core.test.js
 node .\src\launcher.js
@@ -81,9 +80,17 @@ CMD 首行后切换 UTF-8 代码页；健康接口增加 A.Manage/local-developm
 
 ## 2026-12-25 模块隔离（保持原服务与页面）
 
-- project-registry：登记存储、校验、原子持久化；service-runtime：启动命令、进程句柄、健康检测、端口释放。均为既有实现的物理迁移；code-scan 保持原边界。src/core.js 是兼容公开入口，src/shared.js 仅小型公共工具。无需变更 registry.json、Web、API 或部署路径。
+- project-registry：登记存储、校验、原子持久化；service-runtime：启动命令、进程句柄、健康检测、端口释放；code-scan：只读扫描与启动候选识别；activity-log：日志中心活动视图。均为既有实现的物理隔离；宿主直接对接各模块唯一 service.js，并在宿主注入扫描工厂依赖；src/shared.js 仅小型公共工具。无需变更 registry.json、Web DOM、API 或部署路径。
 - 模块保持启用且不可动态关闭；原有操作确认、进程归属及安全门禁不变。
 
 ## 2026-12-25 模块化续验
 - 日志中心活动视图唯一实现移至 [activity-log](modules/activity-log/module.json)（现有事件/错误及200条上限、原文字筛选保留）；宿主只装配公开 UI 工厂并以固定资产路径公开 JS。登记、运行控制、代码扫描原模块不变。后续可独立扩充日志限制，不引入新持久化或 API。
 - Node22 自动测试连续3轮各42/42；正式源入口隔离临时登记和6个 HTTP 入口 200，实际 Edge 浏览器活动页、模块载入、筛选、错误过滤及无 JS 运行错误均通过。两条非白名单脚本路径拒绝404。未触碰现有登记或启停真实服务，完整正式生命周期仍待项目继续验收。
+
+
+## 2026-12-25 模块目录校验与发行边界
+
+- `src/module-loader.js` 在宿主启动前读取固定四个核心模块的 `module.json`，核验模块身份、版本、契约版本、启用状态、必需模块不可动态关闭、公开入口、相对依赖、验证文件路径和宿主资源路径；路径必须解析在正式 `project/` 内，拒绝越界和重复资源映射。
+- `server.js` 使用活动日志模块 manifest 的 `hostAsset` 与 `entry` 装配原有 `/modules/activity-log.js`，保持 `app.js` 现有导入路径及 UI 行为。
+- 四个模块 `releaseScope` 暂为 `unassigned`。这只表示尚未决定发行归属；未确定许可证、版权授权和商业功能边界前，不启用商业模块加载或授权判断。
+- 正式工程 Node 22.16.0：10/10 JS 语法检查、44/44 自动测试通过。未启动正式服务、未访问/修改真实 Registry、未执行本轮 HTTP/Edge 验证；不代表完整生命周期验收。

@@ -16,5 +16,7 @@
     "tests/contract.test.js"
   ],
   "dataBoundary": "Bounded in-memory view, no new storage.",
-  "hostAsset": "/modules/activity-log.js"
+  "hostAsset": "/modules/activity-log.js",
+  "releaseScope": "unassigned",
+  "contractVersion": "1.0.0"
 }

@@ -1,4 +1,27 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,writeFile,mkdir,rm} from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {inspect,Registry,Runner,sanitize} from '../src/core.js';
+import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,writeFile,mkdir,rm} from 'node:fs/promises';import {fileURLToPath} from 'node:url';import {loadModuleCatalog} from '../src/module-loader.js';import os from 'node:os';import path from 'node:path';import {Registry} from '../modules/project-registry/service.js';import {Runner,serviceCommandKey,checkService,childEnvironment,launchCommand} from '../modules/service-runtime/service.js';import {sanitize,rootPath} from '../src/shared.js';import {createCodeScan} from '../modules/code-scan/service.js';const {inspect,suggestServices}=createCodeScan({rootPath,serviceCommandKey});
+
+test('正式模块目录清单验证入口、依赖、验证文件及发行边界',async()=>{
+ const projectRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+ const catalog=await loadModuleCatalog(projectRoot);
+ assert.deepEqual(Object.keys(catalog).sort(),['activity-log','code-scan','project-registry','service-runtime']);
+ for(const item of Object.values(catalog)){
+  assert.equal(item.manifest.status,'enabled');
+  assert.equal(item.manifest.required,true);
+  assert.equal(item.manifest.dynamicToggle,false);
+  assert.equal(item.manifest.releaseScope,'unassigned');
+  assert.equal(item.manifest.contractVersion,'1.0.0');
+ }
+ assert.equal(catalog['activity-log'].manifest.hostAsset,'/modules/activity-log.js');
+});
+test('模块目录清单拒绝越界入口路径',async()=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'am-module-'));
+ try{
+  const moduleRoot=path.join(root,'modules','fixture');await mkdir(moduleRoot,{recursive:true});
+  await writeFile(path.join(moduleRoot,'module.json'),JSON.stringify({name:'fixture',version:'1.0.0',contractVersion:'1.0.0',status:'enabled',required:true,dynamicToggle:false,releaseScope:'unassigned',entry:'../../../outside.js',exports:['run'],dependencies:[],verification:[]}));
+  await assert.rejects(loadModuleCatalog(root,{moduleNames:['fixture']}),/escapes project root/);
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+
 test('敏感日志脱敏',()=>{assert.equal(sanitize('token=abc123'),'token=[REDACTED]');assert.equal(sanitize('Bearer xyz'),'Bearer [REDACTED]')});
 test('只读扫描排除秘密目录、忽略符号链接和依赖目录',async()=>{const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{await writeFile(path.join(d,'package.json'),JSON.stringify({name:'sample',scripts:{start:'node app.js'}}));await mkdir(path.join(d,'node_modules'));await writeFile(path.join(d,'node_modules','package.json'),'{}');await mkdir(path.join(d,'secrets'));await writeFile(path.join(d,'secrets','package.json'),'{}');const report=await inspect(d);assert.deepEqual(report.files,['package.json']);assert.deepEqual(report.hints[0].scripts,['start'])}finally{await rm(d,{recursive:true,force:true})}});
 test('多项目登记和服务工作目录边界',async()=>{const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{const reg=new Registry(path.join(d,'config','registry.json'));const p=await reg.add({root:d,name:'one'});await assert.rejects(reg.add({root:d}),{status:409});await reg.addService(p.id,{executable:process.execPath,args:['--version'],cwd:d});assert.equal(reg.projects[0].services.length,1);const reg2=new Registry(reg.file);await reg2.load();assert.equal(reg2.projects.length,1)}finally{await rm(d,{recursive:true,force:true})}});
@@ -47,21 +70,21 @@ test('递归识别嵌套 Windows 启动脚本和 Node 子项目',async()=>{
   const nested=path.join(d,'apps','desktop');await mkdir(nested,{recursive:true});
   await writeFile(path.join(nested,'启动.bat'),'@echo off\n');
   await writeFile(path.join(nested,'package.json'),JSON.stringify({name:'desktop',scripts:{'dev:tauri':'tauri dev'}}));
-  const {suggestServices}=await import('../src/core.js');
+  
   const result=await suggestServices(d);
   assert.ok(result.suggestions.some(s=>s.source.includes('启动.bat')));
   assert.ok(result.suggestions.some(s=>s.source.includes('package.json')&&s.args.includes('dev:tauri')));
  }finally{await rm(d,{recursive:true,force:true})}
 });
 test('无监听端口的正常运行进程不被误判为启动失败',async()=>{
- const {checkService}=await import('../src/core.js');
+ 
  const r={state:()=>({state:'running',detectedPort:null})};
  const result=await checkService({id:'no-port',port:null},r);
  assert.equal(result.health,'running-no-port');assert.equal(result.webUrl,null);
 });
 
 test('子进程环境变量只允许基础运行变量，不继承其他项目秘密',async()=>{
- const {childEnvironment}=await import('../src/core.js');
+ 
  const result=childEnvironment({PATH:'safe',SystemRoot:'C:\\Windows',A_OTHER_PROJECT_TOKEN:'synthetic-secret',AWS_SECRET_ACCESS_KEY:'synthetic-secret',A_MANAGE_DATA_DIR:'private'});
  assert.equal(result.PATH,[path.dirname(process.execPath),'safe'].join(path.delimiter));assert.equal(result.SystemRoot,'C:\\Windows');
  assert.equal(result.A_OTHER_PROJECT_TOKEN,undefined);assert.equal(result.AWS_SECRET_ACCESS_KEY,undefined);assert.equal(result.A_MANAGE_DATA_DIR,undefined);
@@ -75,7 +98,7 @@ test('强制停止默认拒绝，不允许误杀其他进程',async()=>{
 });
 
 test('外部端口可达不代表目标服务健康或归属',async()=>{
- const net=await import('node:net');const {checkService}=await import('../src/core.js');
+ const net=await import('node:net');
  const listener=net.createServer();await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));
  try{const port=listener.address().port;const runner={state:()=>({state:'running'})};const result=await checkService({id:'external',port},runner);assert.equal(result.port.reachable,true);assert.equal(result.port.ownership,'unverified');assert.equal(result.health,'unknown');assert.equal(result.webUrl,null)}finally{await new Promise(resolve=>listener.close(resolve))}
 });
@@ -118,7 +141,7 @@ test('扫描入口仅使用单次目录条目预算，截断后不读超额候�
  const d=await mkdtemp(path.join(os.tmpdir(),'am-budget-'));
  try{
   for(let i=0;i<12;i++)await writeFile(path.join(d,'launch'+i+'.cmd'),'@echo off');
-  const {suggestServices}=await import('../src/core.js');
+  
   const r=await suggestServices(d,{maxEntries:3,maxDepth:1});
   assert.equal(r.scanned,3);assert.equal(r.truncated,true);
   assert.ok(r.suggestions.length<=3);
@@ -172,7 +195,7 @@ test('Windows 命令包装器不能用直接进程退出冒充整个服务树已
 });
 
  test('Windows generated batch command preserves spaces and rejects shell operators',async()=>{
- const {launchCommand}=await import('../src/core.js');
+ 
  const file='E:\\A\\Example Project\\启动.cmd';
  const command=launchCommand({executable:'cmd.exe',args:['/d','/c',file]},'win32');
  assert.deepEqual(command.args,['/d','/s','/c','""'+file+'""']);
@@ -181,11 +204,11 @@ test('Windows 命令包装器不能用直接进程退出冒充整个服务树已
  });
 
 test('missing executable rejects start instead of reporting success',async()=>{const runner=new Runner();const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{await assert.rejects(runner.start({id:'missing-exe',cwd:d,executable:path.join(d,'missing-executable'),args:[]}),/无法启动/)}finally{await rm(d,{recursive:true,force:true})}});
-test('named native launcher takes priority over development scripts',async()=>{const {suggestServices}=await import('../src/core.js');const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{await writeFile(path.join(d,'启动.cmd'),'@echo off');await writeFile(path.join(d,'package.json'),JSON.stringify({scripts:{start:'node app.js','dev:tauri':'tauri dev'}}));const result=await suggestServices(d);assert.equal(result.suggestions[0].source,'启动.cmd');assert.equal(result.suggestions.filter(s=>s.classification==='preferred-candidate').length,1)}finally{await rm(d,{recursive:true,force:true})}});
+test('named native launcher takes priority over development scripts',async()=>{const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{await writeFile(path.join(d,'启动.cmd'),'@echo off');await writeFile(path.join(d,'package.json'),JSON.stringify({scripts:{start:'node app.js','dev:tauri':'tauri dev'}}));const result=await suggestServices(d);assert.equal(result.suggestions[0].source,'启动.cmd');assert.equal(result.suggestions.filter(s=>s.classification==='preferred-candidate').length,1)}finally{await rm(d,{recursive:true,force:true})}});
 
 test('project deregistration removes nested service records without deleting source',async()=>{const d=await mkdtemp(path.join(os.tmpdir(),'am-'));try{const r=new Registry(path.join(d,'registry.json'));const p=await r.add({root:d});await r.addService(p.id,{executable:process.execPath,args:['--version']});await assert.rejects(r.removeProject(p.id,()=>{throw Error('busy')}),/busy/);assert.equal(r.projects.length,1);await r.removeProject(p.id);const loaded=new Registry(r.file);await loaded.load();assert.equal(loaded.projects.length,0);await writeFile(path.join(d,'source-still-exists.txt'),'ok')}finally{await rm(d,{recursive:true,force:true})}});
 
-test('direct Windows batch entry matches scanned wrapper',async()=>{const {launchCommand}=await import('../src/core.js');for(const executable of ['npm.cmd','C:\\My Project\\启动.bat']){const args=['run','start'];assert.deepEqual(launchCommand({executable,args},'win32'),launchCommand({executable:'cmd.exe',args:['/d','/c',executable,...args]},'win32'))}});
+test('direct Windows batch entry matches scanned wrapper',async()=>{for(const executable of ['npm.cmd','C:\\My Project\\启动.bat']){const args=['run','start'];assert.deepEqual(launchCommand({executable,args},'win32'),launchCommand({executable:'cmd.exe',args:['/d','/c',executable,...args]},'win32'))}});
 
 test('web render uses stored check result and delegates batch wrapping to backend',async()=>{const {readFile}=await import('node:fs/promises');const source=await readFile(new URL('../web/app.js',import.meta.url),'utf8');assert.match(source,/if\(prior\.webUrl\)/);assert.doesNotMatch(source,/if\(result\.webUrl\)/);assert.ok(!source.includes(String.raw`if(/\.(cmd|bat)$/i.test(executable))`))});
 
