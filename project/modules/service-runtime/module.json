@@ -17,11 +17,12 @@
   "dependencies": [
     "../../src/shared.js"
   ],
-  "permissionBoundary": "Preserve host operation confirmation, direct-process ownership, secret redaction, no implicit external process stop.",
+  "permissionBoundary": "Current managed process ownership required; both address families and repeated listener ownership confirmed before HTTP links; no forced termination or automatic adoption of externally owned processes.",
   "dataBoundary": "Existing in-memory runtime state and log buffers; no schema change.",
   "verification": [
     "tests/contract.test.js",
-    "../../tests/core.test.js"
+    "../../tests/core.test.js",
+    "tests/ipv6-lifecycle.test.js"
   ],
   "releaseScope": "unassigned",
   "contractVersion": "1.0.0"

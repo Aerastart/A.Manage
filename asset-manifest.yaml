@@ -39,3 +39,14 @@ notes: "2026-12-25 Node22.16.0 当前本地回归44/44、JS语法10/10；此前�
 # 2026-12-25 用户要求唯一入口：旧聚合 core.js 经全部实际调用连接和实测后归档；现有模块装配加载器、service入口、实际活动日志资产以及运行数据路径均不变。隔离临时登记的HTTP/Edge验收见当前推进。
 
 # 2026-12-25：退役站隔离45/45及本机临时Registry/Edge三尺寸实测通过，临时资源已清理；正式路径及运行数据资产无变更。
+
+# 2026-12-25 双栈健康检查隔离实测（临时资源均已释放）
+ipv6_runtime_verification:
+  task: ipv6_loopback_ownership_20261225
+  host: '127.0.0.1:4180 (synthetic isolated Manage only; closed)'
+  child_service: 'http://[::1]:4181/ (synthetic Node HTTP only; stopped/port released)'
+  registry: 'E:\AI\temp\A.Manage\ipv6-workstation-* (temporary only; removed)'
+  evidence: 'A.dot/manage-ipv6-browser-results-20261225.json'
+  status: '48/48 Node22 tests, syntax checks, real HTTP start/restart/stop, two Edge viewport checks'
+  database: not applicable
+  real_registry_or_other_services: not accessed

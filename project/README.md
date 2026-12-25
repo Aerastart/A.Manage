@@ -94,3 +94,6 @@ CMD 首行后切换 UTF-8 代码页；健康接口增加 A.Manage/local-developm
 - `server.js` 使用活动日志模块 manifest 的 `hostAsset` 与 `entry` 装配原有 `/modules/activity-log.js`，保持 `app.js` 现有导入路径及 UI 行为。
 - 四个模块 `releaseScope` 暂为 `unassigned`。这只表示尚未决定发行归属；未确定许可证、版权授权和商业功能边界前，不启用商业模块加载或授权判断。
 - 正式工程 Node 22.16.0：10/10 JS 语法检查、44/44 自动测试通过。未启动正式服务、未访问/修改真实 Registry、未执行本轮 HTTP/Edge 验证；不代表完整生命周期验收。
+
+### 双栈健康检查（2026-12-25）
+service-runtime 单一识别 IPv4/IPv6 回环与 Windows 两族 TCP 监听归属；仅实际 HTTP 探测及再次核实同一直接子进程后提供合法 Web URL。真实隔离 IPv6 子进程启动、重启、停止、端口释放及正式 Web 双视口核验通过，Node22 共48项自动测试。包装器子树及跨管理器重启接管未验收，原保守拒绝规则仍有效。

@@ -120,29 +120,53 @@ export class Runner {
   }finally{this.restarting.delete(s.id)}
  }
 }
-export function portBusy(port){return new Promise(resolve=>{const s=net.connect({host:'127.0.0.1',port,timeout:800});s.once('connect',()=>{s.destroy();resolve(true)});s.once('error',()=>resolve(false));s.once('timeout',()=>{s.destroy();resolve(false)})})}
-// Verify direct listener ownership only; descendants require separate lifecycle proof.
-async function windowsListeners(){if(process.platform!=='win32')return null;try{const {stdout}=await promisify(execFile)('netstat.exe',['-ano','-p','tcp'],{windowsHide:true,timeout:4000,maxBuffer:4*1024*1024});const rows=[];for(const line of stdout.split(/\r?\n/)){const f=line.trim().split(/\s+/);if(f[0]!=='TCP'||f.length!==5||!['0.0.0.0:0','[::]:0'].includes(f[2]))continue;const i=f[1].lastIndexOf(':');const port=Number(f[1].slice(i+1)),pid=Number(f[4]);if(i>0&&Number.isInteger(port)&&port>0&&port<=65535&&Number.isInteger(pid)&&pid>0)rows.push({address:f[1].slice(0,i),port,pid})}return rows}catch{return null}}
-async function listenerOwners(port){
- if(process.platform!=='win32')return null;
- try{const {stdout}=await promisify(execFile)('netstat.exe',['-ano','-p','tcp'],{windowsHide:true,timeout:4000,maxBuffer:4*1024*1024});
- const owners=new Set();owners.addresses=new Set();for(const line of stdout.split(/\r?\n/)){const fields=line.trim().split(/\s+/);if(fields[0]!=='TCP'||fields.length!==5||!['0.0.0.0:'+port,'127.0.0.1:'+port].includes(fields[1])||fields[2]!=='0.0.0.0:0')continue;const pid=Number(fields[4]);if(Number.isInteger(pid)&&pid>0){owners.add(pid);owners.addresses.add(fields[1].slice(0,fields[1].lastIndexOf(':')))}}return owners;
- }catch{return null}
+function probeTcp(host,port){return new Promise(resolve=>{const s=net.connect({host,port,timeout:800});s.once('connect',()=>{s.destroy();resolve(true)});s.once('error',()=>resolve(false));s.once('timeout',()=>{s.destroy();resolve(false)})})}
+const loopbackHosts=['127.0.0.1','::1'];
+export async function portBusy(port){return (await Promise.all(loopbackHosts.map(host=>probeTcp(host,port)))).some(Boolean)}
+// Single Windows listener parser for observation, readiness checks and lifecycle safety.
+export function parseWindowsListeners(stdout){
+ const rows=[];
+ for(const line of stdout.split(/\r?\n/)){
+  const f=line.trim().split(/\s+/);
+  if(f[0]!=='TCP'||f.length!==5||!['0.0.0.0:0','[::]:0'].includes(f[2]))continue;
+  const i=f[1].lastIndexOf(':'),address=f[1].slice(0,i),port=Number(f[1].slice(i+1)),pid=Number(f[4]);
+  if(i>0&&net.isIP(address.replace(/^\[|\]$/g,''))&&Number.isInteger(port)&&port>0&&port<=65535&&Number.isInteger(pid)&&pid>0)rows.push({address,port,pid});
+ }
+ return rows;
 }
-function probeHttp(port){return new Promise(resolve=>{const req=http.request({host:'127.0.0.1',port,path:'/',method:'HEAD',timeout:1500},res=>{res.resume();resolve(res.statusCode>=200&&res.statusCode<400)});req.on('error',()=>resolve(false));req.on('timeout',()=>{req.destroy();resolve(false)});req.end()})}
+async function windowsListeners(){if(process.platform!=='win32')return null;try{const {stdout}=await promisify(execFile)('netstat.exe',['-ano'],{windowsHide:true,timeout:4000,maxBuffer:4*1024*1024});return parseWindowsListeners(stdout)}catch{return null}}
+function ownsListeners(rows,pid){return Boolean(rows?.length)&&rows.every(row=>row.pid===pid)}
+function localHostSupported(rows,host){
+ return rows.some(r=>host==='127.0.0.1'?['127.0.0.1','0.0.0.0','[::]'].includes(r.address):['[::1]','[::]'].includes(r.address))
+}
+function probeHttp(host,port){return new Promise(resolve=>{const req=http.request({host,port,path:'/',method:'HEAD',timeout:1500},res=>{res.resume();resolve(res.statusCode>=200&&res.statusCode<400)});req.on('error',()=>resolve(false));req.on('timeout',()=>{req.destroy();resolve(false)});req.end()})}
 export async function checkService(service,runner){
  const state=runner.state(service);const number=service.port||state.detectedPort||state.network?.[0]?.port||null;
- const reachable=number?await portBusy(number):null;
+ const probes=number?await Promise.all(loopbackHosts.map(async host=>({host,reachable:await probeTcp(host,number)}))):[];
+ const reachable=number?probes.some(p=>p.reachable):null;
  const item=runner.live?.get(service.id);let ownership='unverified',webUrl=null,addresses=[];
- if(reachable&&item&&item.child.pid===state.pid&&item.child.exitCode===null&&!item.child.killed){
- const owners=await listenerOwners(number);
- if(owners?.size===1&&owners.has(state.pid)&&runner.live.get(service.id)===item&&item.child.exitCode===null&&!item.child.killed){
- ownership='verified-direct';addresses=[...owners.addresses];
- if(await probeHttp(number)){const again=await listenerOwners(number);if(again?.size===1&&again.has(state.pid)&&runner.live.get(service.id)===item&&item.child.exitCode===null&&!item.child.killed)webUrl='http://127.0.0.1:'+number+'/'}
- }
+ const current=()=>item&&item.child.pid===state.pid&&runner.live.get(service.id)===item&&item.child.exitCode===null&&!item.child.killed;
+ if(reachable&&current()){
+  const rows=(await windowsListeners())?.filter(r=>r.port===number);
+  // If any process also listens on this number, ownership remains unverified rather
+  // than supplying an unsafe Web link, even on the other address family.
+  if(ownsListeners(rows,state.pid)&&current()){
+   ownership='verified-direct';addresses=[...new Set(rows.map(r=>r.address))];
+   for(const {host,reachable:ok} of probes){
+    if(!ok||!localHostSupported(rows,host))continue;
+    if(await probeHttp(host,number)){
+     const again=(await windowsListeners())?.filter(r=>r.port===number);
+     if(ownsListeners(again,state.pid)&&localHostSupported(again,host)&&current()){
+      webUrl='http://'+(host.includes(':')?'['+host+']':host)+':'+number+'/';break
+     }
+     // Listener changed while probing: do not claim even initial ownership as current.
+     ownership='unverified';addresses=[];break
+    }
+   }
+  }
  }
  const health=state.state==='failed'?'failed':state.state==='stopped'?'stopped':state.state==='unknown'?'unknown':state.state==='running'?(number?(reachable?(webUrl?'healthy':'unknown'):'degraded'):'running-no-port'):'starting';
- return {serviceId:service.id,process:state,port:{number,reachable,ownership,source:service.port?'configured':state.detectedPort?'output':'unknown'},network:{addresses,configuredPort:service.port||null,detectedPort:state.detectedPort||null},webUrl,candidateUrl:null,health,checkedAt:new Date().toISOString(),note:reachable&&!webUrl?(ownership==='verified-direct'?'已确认直接监听进程，但未确认 HTTP 入口':'端口可达，监听进程归属未确认，不提供访问链接'):null};
+ return {serviceId:service.id,process:state,port:{number,reachable,ownership,source:service.port?'configured':state.detectedPort?'output':state.network?.[0]?.port?'listener':'unknown'},network:{addresses,configuredPort:service.port||null,detectedPort:state.detectedPort||null},webUrl,candidateUrl:null,health,checkedAt:new Date().toISOString(),note:reachable&&!webUrl?(ownership==='verified-direct'?'已确认直接监听进程，但未确认 HTTP 入口':'端口可达，监听进程归属未确认，不提供访问链接'):null};
 }
 
 
