@@ -17,7 +17,7 @@ test('owned Windows IPv6 service gets an actual bracketed HTTP URL and verified 
  try{
   await runner.start(service);let result;
   for(let i=0;i<20;i++){result=await checkService(service,runner);if(result.webUrl)break;await new Promise(resolve=>setTimeout(resolve,150))}
-  assert.equal(result.webUrl,`http://[::1]:${port}/`);assert.equal(result.port.ownership,'verified-direct');
+  assert.equal(result.webUrl,`http://[::1]:${port}/`);assert.equal(result.port.ownership,'verified-job');
   assert.equal((await runner.stop(service)).state,'stopped');assert.equal(await portBusy(port),false);
- }finally{const child=runner.live.get(service.id)?.child;if(child&&!child.killed)child.kill()}
+ }finally{if(runner.live.has(service.id))await runner.stop(service)}
 });

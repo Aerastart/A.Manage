@@ -71,3 +71,23 @@ formal_launcher:
   implementation: 'project/src/launcher.js'
   former_path: 'project/启动 A.Manage.cmd (archived; removed from formal source)'
   health: 'existing formal instance 4178 retained; no restart'
+
+# 2026-12-25 已授权正式本机登记和当前运行证据；历史隔离记录保留。
+actual_workstation:
+  registry: 'E:\AI\data\Projects\A.Manage\registry.json'
+  registry_backup: 'E:\AI\data\Backups\A.Manage\2026-12-25-实际工作台导入前\registry.json'
+  original_registry_sha256: '48e4a4af5c29bd05a87b5c2068042041eada0ed912b43493c610dc91763c5932'
+  registered_projects: 8
+  registered_services: 7
+  manager: '4178 PID9972, existing running prior Job version retained'
+  news: '3302 owned Job healthy; dedicated development DB3304 retained'
+  growing: '3102 and 3103 owned Job, HTTP200/200; dedicated development DB3104 retained'
+  link: '3750 owned Job healthy via --no-browser, upgraded dedicated development venv, not logged in'
+  sync: '3801 owned Job; 3802 external unverified, preview-only healthy but partial ownership'
+  mcp: '3902/3903 private V2 PID19996 external unchanged; V3 not started'
+  blocked: 'Account4201/Vault4001 real data boundaries; A.Ailink project only no confirmed safe formal launch'
+  free_memory_gib_at_check: 2.61
+  actual_registration_evidence: 'A.dot/2026-12-25-Manage实际导入与启动回执.json'
+  source_and_runtime_version_distinction: 'new review-fixed source passes isolated 56/56; actual Manager 4178 retains earlier loaded runtime, no forced restart'
+  deployment_or_real_secrets: 'not accessed'
+  development_progress_view: 'not implemented; runtime state, network, health and logs available'

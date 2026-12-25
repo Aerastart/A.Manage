@@ -53,7 +53,7 @@ test('同一服务并发启动只能成功一次',async()=>{
   assert.equal(results.filter(r=>r.status==='rejected'&&r.reason.status===409).length,1);
  }finally{
   const item=runner.live.get(service.id);
-  if(item){item.child.kill('SIGKILL');await new Promise(resolve=>item.child.once('close',resolve))}
+  if(item)await runner.stop(service)
   await rm(d,{recursive:true,force:true});
  }
 });
@@ -173,14 +173,14 @@ test('Windows 安全停止不可用时重启必须失败并释放事务锁',asyn
 
 test('跨 stdout 分块的敏感日志不应在未拼接完整行时泄露',async()=>{
  const d=await mkdtemp(path.join(os.tmpdir(),'am-log-'));
- const runner=new Runner();const s={id:'chunked-secret',cwd:d,executable:process.execPath,args:['-e',"process.stdout.write('token=');setTimeout(()=>{process.stdout.write('syntheticsecret\\n');process.exit(0)},50)"],port:null};
+ const runner=new Runner();const s={id:'chunked-secret',cwd:d,executable:process.execPath,args:['-e',"process.stdout.write('token=');setTimeout(()=>{process.stdout.write('syntheticsecret\\n');process.exit(0)},1800)"],port:null};
  try{
   await runner.start(s);
   await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('process close timeout')),4000);const cb=e=>{if(e.type==='state'&&e.serviceId===s.id&&e.state==='stopped'){clearTimeout(timer);runner.subscribers.delete(cb);resolve()}};runner.subscribers.add(cb);if(runner.state(s).state==='stopped')cb({type:'state',serviceId:s.id,state:'stopped'})});
   const lines=runner.logs(s).map(x=>x.line);
   assert.ok(lines.some(x=>x.includes('token=[REDACTED]')));
   assert.ok(lines.every(x=>!x.includes('syntheticsecret')));
- }finally{const item=runner.live.get(s.id);if(item)item.child.kill();await rm(d,{recursive:true,force:true})}
+ }finally{const item=runner.live.get(s.id);if(item)await runner.stop(s);await rm(d,{recursive:true,force:true})}
 });
 
 test('停止仅允许管理器当前持有的子进程，拒绝外部句柄',async()=>{
@@ -223,7 +223,7 @@ test('删除服务及项目同步清理组合引用，写入失败恢复原引�
 });
 
 test('停止超时释放操作锁但保留未知进程归属',async()=>{
- const r=new Runner();const s={id:'stop-timeout',executable:'node.exe'};const child={pid:12345,exitCode:null,killed:false,kill(){this.killed=true;return true}};r.live.set(s.id,{child,state:'running'});r.waitForClose=async()=>{throw Error('timeout')};await assert.rejects(r.stop(s),/timeout/);assert.equal(r.stopping.has(s.id),false);assert.equal(r.state(s).state,'unknown');assert.equal(r.live.get(s.id).child,child);
+ const r=new Runner();const s={id:'stop-timeout',executable:'node.exe'};const child={pid:12345,exitCode:null,killed:false,kill(){this.killed=true;return true}};r.live.set(s.id,{child,state:'running'});r.waitForClose=async()=>{throw Error('timeout')};if(process.platform==='win32'){await assert.rejects(r.stop(s),/未由当前管理器独占/);assert.equal(child.killed,false)}else{await assert.rejects(r.stop(s),/timeout/);assert.equal(r.state(s).state,'unknown')}assert.equal(r.stopping.has(s.id),false);assert.equal(r.live.get(s.id).child,child);
 });
 
 

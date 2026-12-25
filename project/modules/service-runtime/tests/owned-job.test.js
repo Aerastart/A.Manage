@@ -18,7 +18,7 @@ test('Windows owned wrapper Job validates descendant HTTP and stops only that Jo
   assert.equal(health.webUrl,'http://127.0.0.1:'+port+'/');assert.equal(health.port.ownership,'verified-job');
   const other=new Runner();assert.equal(other.state(service).ownership,undefined);await assert.rejects(other.start(service),{status:409});await assert.rejects(other.stop(service),{status:409});
   assert.equal((await runner.stop(service)).state,'stopped');assert.equal(await portBusy(port),false);
- }finally{const child=runner.live.get(service.id)?.child;if(child&&!child.killed)child.kill();await rm(dir,{recursive:true,force:true})}
+ }finally{if(runner.live.has(service.id))await runner.stop(service);await rm(dir,{recursive:true,force:true})}
 });
 
 import {spawnSync} from 'node:child_process';
@@ -44,4 +44,51 @@ test('manager exit does not mean user stopped owned Job; new manager cannot adop
 test('declared secondary port blocks launch when an external listener is present',async()=>{
  const socket=net.createServer();await new Promise((resolve,reject)=>{socket.once('error',reject);socket.listen(0,'127.0.0.1',resolve)});const port=socket.address().port;
  try{const runner=new Runner(),s={id:'occupied-secondary',cwd:process.cwd(),executable:process.execPath,args:['-e','throw new Error("must not start")'],port:null,expectedPorts:[port]};await assert.rejects(runner.start(s),{status:409});assert.equal(runner.live.size,0)}finally{await new Promise(resolve=>socket.close(resolve))}
+});
+
+import {EventEmitter} from 'node:events';
+import {copyFile} from 'node:fs/promises';
+import {relayCompleteLines} from '../win-job-host.mjs';
+test('relay drops only whole rows during backpressure and never emits trailing partial secret',()=>{
+ const source=new EventEmitter(),target=new EventEmitter(),rows=[];target.writableNeedDrain=false;target.write=v=>rows.push(v);
+ relayCompleteLines(source,target);
+ source.emit('data',Buffer.from('token='));
+ target.writableNeedDrain=true;source.emit('data',Buffer.from('synthetic-secret\n'));
+ source.emit('data',Buffer.from('apikey='));
+ target.writableNeedDrain=false;source.emit('data',Buffer.from('second-secret\nok\n'));
+ source.emit('data',Buffer.from('X'.repeat(70000)));source.emit('data',Buffer.from('hidden-tail\nnext\nunfinished-token=secret'));
+ assert.deepEqual(rows,['apikey=second-secret\n','ok\n','next\n']);
+ assert.ok(rows.every(v=>!v.includes('synthetic-secret')&&!v.includes('hidden-tail')&&!v.includes('unfinished-token')));
+});
+test('Windows direct executable uses trusted Job host; same service cannot relaunch pre-listen or portless',{skip:process.platform!=='win32',timeout:45000},async()=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'manage-trusted-job-'));
+ // A same-name project executable must not intercept the trusted PowerShell host.
+ await copyFile(process.execPath,path.join(dir,'powershell.exe'));
+ const service={id:'direct-portless-fixture',cwd:dir,executable:process.execPath,args:['-e','setTimeout(()=>{},12000)'],port:null};
+ const runner=new Runner();
+ try{
+  await runner.start(service);assert.equal(runner.state(service).ownership,'current-job');
+  const other=new Runner();await assert.rejects(other.start(service),{status:409});await assert.rejects(other.stop(service),{status:409});
+  assert.equal((await runner.stop(service)).state,'stopped');
+  await other.start(service);assert.equal(other.state(service).ownership,'current-job');await other.stop(service);
+ }finally{if(runner.live.has(service.id))await runner.stop(service);await rm(dir,{recursive:true,force:true,maxRetries:8,retryDelay:200})}
+});
+test('Windows manager exits before any port is bound; duplicate service remains blocked until old Job empties',{skip:process.platform!=='win32',timeout:45000},async()=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'manage-prelisten-exit-'));const manager=path.join(dir,'manager.mjs');
+ const service={id:'prelisten-exit-fixture',cwd:dir,executable:process.execPath,args:['-e','setTimeout(()=>{},9000)'],port:null};
+ const mod=pathToFileURL(fileURLToPath(new URL('../service.js',import.meta.url))).href;
+ await writeFile(manager,'import {Runner} from '+JSON.stringify(mod)+';const r=new Runner();await r.start('+JSON.stringify(service)+');process.exit(0)');
+ try{const child=spawnSync(process.execPath,[manager],{encoding:'utf8',timeout:20000,windowsHide:true});assert.equal(child.status,0,child.stderr);const other=new Runner();await assert.rejects(other.start(service),{status:409});await assert.rejects(other.stop(service),{status:409})}
+ finally{await new Promise(r=>setTimeout(r,9500));await rm(dir,{recursive:true,force:true,maxRetries:8,retryDelay:200})}
+});
+
+test('Windows timed-out launch cancels and confirms cleanup before same service can run',{skip:process.platform!=='win32',timeout:45000},async()=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'manage-job-timeout-'));
+ const service={id:'cancel-fixture',cwd:dir,executable:process.execPath,args:['-e','setTimeout(()=>{},12000)'],port:null};
+ const impatient=new Runner({startupTimeoutMs:1}),normal=new Runner();
+ try{
+  await assert.rejects(impatient.start(service),/取消且已核验清空/);
+  assert.equal(impatient.live.has(service.id),false);
+  await normal.start(service);assert.equal(normal.state(service).ownership,'current-job');await normal.stop(service);
+ }finally{if(normal.live.has(service.id))await normal.stop(service);await rm(dir,{recursive:true,force:true,maxRetries:8,retryDelay:200})}
 });

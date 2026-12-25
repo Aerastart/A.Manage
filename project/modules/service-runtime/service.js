@@ -3,7 +3,7 @@ import path from 'node:path';
 import net from 'node:net';
 import http from 'node:http';
 import {promisify} from 'node:util';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {sanitize,fail} from '../../src/shared.js';
 // Minimal inherited environment: never pass unrelated project credentials into managed children.
@@ -37,21 +37,18 @@ export function launchCommand(service,platform=process.platform){
  return {executable,args,windowsVerbatimArguments:false};
 }
 const jobScript=fileURLToPath(new URL('./win-job.ps1',import.meta.url));
-function windowsWrapper(s){
- const exe=String(s.executable||'').replaceAll('\\','/').split('/').pop().toLowerCase();
- return /^(cmd|powershell|pwsh|npm|npx|yarn|pnpm|bun|python|py|cargo|go)(\.exe|\.cmd)?$/i.test(exe)||/\.(bat|cmd|ps1)$/i.test(exe)||/[/\\]Scripts[/\\][^/\\]+\.exe$/i.test(String(s.executable));
-}
+const trustedPowerShell=path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
 function windowsQuote(v){return '"'+String(v).replace(/(\\*)"/g,'$1$1\\"').replace(/(\\+)$/g,'$1$1')+'"'}
-function createOwnedLaunch(command,cwd){
- const nonce=randomUUID().replaceAll('-',''),name='Local\\AManage-'+nonce;
+function createOwnedLaunch(command,cwd,serviceId){
+ const nonce=randomUUID().replaceAll('-',''),name='Local\\AManage-'+createHash('sha256').update(String(serviceId)).digest('hex').slice(0,32);
  const cmd=[windowsQuote(command.executable),...command.args.map(v=>command.windowsVerbatimArguments?v:windowsQuote(v))].join(' ');
  const payload=Buffer.from(JSON.stringify({app:command.executable,cmd,cwd,nonce}),'utf8').toString('base64');
  return {name,marker:'AMJOB_READY_'+nonce,executable:process.execPath,args:[fileURLToPath(new URL('./win-job-host.mjs',import.meta.url)),name,payload]};
 }
 async function jobMembers(item,{fresh=false}={}){
- if(!item.job?.ready)return null;
+ if(!item.job)return null;
  if(!fresh&&item.job.members&&Date.now()-item.job.members.at<1500)return item.job.members.value;
- try{const {stdout}=await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-File',jobScript,'-Mode','members','-Name',item.job.name],{windowsHide:true,timeout:8000,maxBuffer:65536});
+ try{const {stdout}=await promisify(execFile)(trustedPowerShell,['-NoProfile','-NonInteractive','-File',jobScript,'-Mode','members','-Name',item.job.name],{cwd:path.dirname(jobScript),windowsHide:true,timeout:8000,maxBuffer:65536});
  const raw=stdout.trim();const value=raw==='missing'||raw===''?[]:raw.split(',').map(Number);
  if(value&&value.some(v=>!Number.isInteger(v)||v<=0))return null;
  item.job.members={at:Date.now(),value};return value;
@@ -59,24 +56,24 @@ async function jobMembers(item,{fresh=false}={}){
 }
 async function ownedPids(item,fresh=false){
  if(!item||!item.child.pid||item.child.exitCode!==null||item.child.killed)return null;
- return item.job?await jobMembers(item,{fresh}):[item.child.pid];
+ return item.job?(item.job.ready?await jobMembers(item,{fresh}):null):[item.child.pid];
 }
 export class Runner {
- constructor(){this.live=new Map();this.history=new Map();this.subscribers=new Set();this.pending=new Set();this.stopping=new Set();this.restarting=new Set();this.portObservations=new Map()}
+ constructor({startupTimeoutMs=12000}={}){this.startupTimeoutMs=startupTimeoutMs;this.live=new Map();this.history=new Map();this.subscribers=new Set();this.pending=new Set();this.stopping=new Set();this.restarting=new Set();this.portObservations=new Map()}
  emit(event){const safe={...event,at:new Date().toISOString()};if(safe.line)safe.line=sanitize(safe.line);for(const cb of this.subscribers)cb(safe)}
  async observePorts(services){const listeners=await windowsListeners();for(const s of services){const item=this.live.get(s.id);if(!item)continue;const pids=await ownedPids(item);const rows=pids&&listeners?listeners.filter(r=>pids.includes(r.pid)):[];const network=rows.map(({address,port})=>({address,port}));if(JSON.stringify(item.network||[])!==JSON.stringify(network)){item.network=network;this.emit({type:'state',serviceId:s.id})}}const ports=new Map();const numbers=[...new Set(services.flatMap(s=>[s.port,...(s.expectedPorts||[]),this.history.get(s.id)?.detectedPort,...(this.history.get(s.id)?.network||[]).map(n=>n.port)]).filter(Boolean))];for(let i=0;i<numbers.length;i+=16)await Promise.all(numbers.slice(i,i+16).map(async port=>ports.set(port,Boolean(listeners?.some(r=>r.port===port))||await portBusy(port))));for(const s of services){const candidates=[...new Set([s.port,...(s.expectedPorts||[]),this.history.get(s.id)?.detectedPort,...(this.history.get(s.id)?.network||[]).map(n=>n.port)].filter(Boolean))];const port=candidates.find(n=>ports.get(n))||candidates[0];const next=port?{port,busy:ports.get(port)}:null;const old=this.portObservations.get(s.id);if(next)this.portObservations.set(s.id,next);else this.portObservations.delete(s.id);if(JSON.stringify(old??null)!==JSON.stringify(next))this.emit({type:'state',serviceId:s.id})}const ids=new Set(services.map(s=>s.id));for(const id of this.portObservations.keys())if(!ids.has(id))this.portObservations.delete(id)}
  state(s){const p=this.live.get(s.id);return p?{state:p.state,pid:p.child.pid,startedAt:p.startedAt,exitCode:p.exitCode,detectedPort:p.detectedPort,lastError:p.lastError,readiness:p.readiness||'unverified',network:p.network||[],ownership:p.child.exitCode===null&&!p.child.killed?(p.job?(p.job.ready?'current-job':'unverified'):'current-handle'):'unverified'}:(()=>{const h=this.history.get(s.id);const observation=this.portObservations.get(s.id);if(observation?.busy)return {state:'unknown',portOccupied:true,detectedPort:observation.port,reason:'端口已占用，进程归属未确认'};if(!h)return {state:'unknown',reason:'当前管理器实例没有该服务的进程句柄'};const {lines,...state}=h;return state})()}
  logs(s){return this.live.get(s.id)?.lines||this.history.get(s.id)?.lines||[]}
  async protectsPid(pid,except){for(const [id,item] of this.live){if(id===except&&!item.job)continue;const pids=await ownedPids(item,true);if(item.job&&!pids)return true;if(pids?.includes(pid))return true}return false}
  async start(s,{internalRestart=false}={}){if((this.restarting.has(s.id)&&!internalRestart)||this.pending.has(s.id)||this.stopping.has(s.id)||this.live.has(s.id))throw fail(409,'服务已启动或正在操作');this.pending.add(s.id);try{if(this.state(s).state==='unknown'&&!s.port&&this.history.has(s.id))throw fail(409,'旧进程状态未确认');const knownPorts=[...new Set([s.port,...(s.expectedPorts||[]),this.history.get(s.id)?.detectedPort,...(this.history.get(s.id)?.network||[]).map(n=>n.port)].filter(Boolean))];const listeners=knownPorts.length?await windowsListeners():null;for(const knownPort of knownPorts)if(await portBusy(knownPort)||listeners?.some(r=>r.port===knownPort))throw fail(409,'端口 '+knownPort+' 已被占用，进程归属未确认，禁止重复启动');
- const command=launchCommand(s);const job=process.platform==='win32'&&windowsWrapper(s)?createOwnedLaunch(command,s.cwd):null;const child=spawn(job?.executable||command.executable,job?.args||command.args,{cwd:s.cwd,env:childEnvironment(),windowsVerbatimArguments:job?false:command.windowsVerbatimArguments,windowsHide:true,shell:false,stdio:[job?'pipe':'ignore','pipe','pipe'],detached:Boolean(job)});const item={child,job,state:'starting',startedAt:new Date().toISOString(),lines:[],exitCode:null,detectedPort:null,lastError:null,readiness:'unverified'};this.live.set(s.id,item);if(job)child.stdin.on('error',()=>{});
+ const command=launchCommand(s);const job=process.platform==='win32'?createOwnedLaunch(command,s.cwd,s.id):null;const child=spawn(job?.executable||command.executable,job?.args||command.args,{cwd:job?path.dirname(jobScript):s.cwd,env:childEnvironment(),windowsVerbatimArguments:job?false:command.windowsVerbatimArguments,windowsHide:true,shell:false,stdio:[job?'pipe':'ignore','pipe','pipe'],detached:Boolean(job)});const item={child,job,state:'starting',startedAt:new Date().toISOString(),lines:[],exitCode:null,detectedPort:null,lastError:null,readiness:'unverified'};this.live.set(s.id,item);if(job)child.stdin.on('error',()=>{});
  const readinessTimer=setInterval(async()=>{if(item.checking||item.state!=='running')return;item.checking=true;try{const result=await checkService(s,this);if(this.live.get(s.id)!==item)return;const next=result.webUrl?'verified-http':result.port.reachable===false?'unreachable':'unverified';if(next!==item.readiness){item.readiness=next;this.emit({type:'state',serviceId:s.id,state:item.state,readiness:next})}}catch{}finally{item.checking=false}},3000);readinessTimer.unref();
  // Buffer stdout/stderr separately: credentials may be split across stream chunks.
  const buffers={stdout:'',stderr:'',error:''};
  const discarding={stdout:false,stderr:false,error:false};
  const record=(kind,text)=>{
   if(!text)return;
-  if(kind==='stdout'&&job&&text===job.marker&&!job.ready){job.ready=true;item.state='running';job.onReady?.();this.emit({type:'state',serviceId:s.id,state:item.state,pid:child.pid});return}
+  if(kind==='stdout'&&job&&text.startsWith(job.marker+' ')&&!job.ready){const pid=Number(text.slice(job.marker.length+1));if(Number.isInteger(pid)&&pid>0&&!job.validating){job.validating=true;jobMembers(item,{fresh:true}).then(members=>{if(!job.cancelled&&members?.includes(pid)&&this.live.get(s.id)===item&&child.exitCode===null){job.ready=true;item.state='running';job.onReady?.();this.emit({type:'state',serviceId:s.id,state:item.state,pid:child.pid})}})}return}
   const value=sanitize(text).slice(0,4000);
   const match=value.match(/(?:https?:\/\/(?:localhost|127\.0\.0\.1):|(?:listening|port|端口)\s*(?:on|at|:|=|为)?\s*)(\d{2,5})/i);
   if(match&&Number(match[1])<=65535){item.detectedPort=Number(match[1]);this.emit({type:'port',serviceId:s.id,port:item.detectedPort})}
@@ -95,18 +92,18 @@ export class Runner {
   // Bound memory; do not publish an incomplete line (which may contain half a secret).
   if(buffers[kind].length>65536){record(kind,'[超长日志行已截断]');buffers[kind]='';discarding[kind]=true}
  };
- const flush=()=>{for(const kind of Object.keys(buffers)){if(buffers[kind])record(kind,buffers[kind]);buffers[kind]=''}};
+ const flush=()=>{for(const kind of Object.keys(buffers))buffers[kind]=''}; // Never publish a partial residual line.
  child.stdout.on('data',b=>push('stdout',b));child.stderr.on('data',b=>push('stderr',b));
  child.on('spawn',()=>{if(!job&&item.state==='starting')item.state='running';this.emit({type:'state',serviceId:s.id,state:item.state,pid:child.pid})});
  child.on('error',e=>{push('error',e.message+'\n');item.state='failed';item.lastError=sanitize(e.message);this.emit({type:'state',serviceId:s.id,state:'failed',error:item.lastError})});
- child.on('close',(code,signal)=>{clearInterval(readinessTimer);flush();item.exitCode=code;item.state=item.state==='failed'?'failed':code===0||item.state==='stopping'?'stopped':'failed';this.history.set(s.id,{state:item.state,exitCode:code,lines:item.lines,network:item.network||[],detectedPort:item.detectedPort,lastError:item.lastError||((code!==0&&item.state!=='stopped')?'进程退出，退出码 '+String(code??signal):null),stoppedAt:new Date().toISOString()});if(this.live.get(s.id)===item)this.live.delete(s.id);this.stopping.delete(s.id);this.emit({type:'state',serviceId:s.id,state:item.state,exitCode:code,signal})});
+ child.on('close',(code,signal)=>{clearInterval(readinessTimer);flush();item.exitCode=code;item.state=item.state==='failed'?'failed':code===0||item.state==='stopping'?'stopped':'failed';this.history.set(s.id,{state:item.state,exitCode:code,lines:item.lines,network:item.network||[],detectedPort:item.detectedPort,lastError:item.lastError||((code!==0&&item.state!=='stopped')?'进程退出，退出码 '+String(code??signal):null),stoppedAt:new Date().toISOString()});if(this.live.get(s.id)===item&&!job?.cancelled)this.live.delete(s.id);this.stopping.delete(s.id);this.emit({type:'state',serviceId:s.id,state:item.state,exitCode:code,signal})});
  await new Promise((resolve,reject)=>{
  if(!job){child.once('spawn',resolve);child.once('error',e=>reject(fail(400,'无法启动 '+s.executable+'：'+sanitize(e.message))));return}
- const timer=setTimeout(()=>{child.kill();reject(fail(409,'Windows Job 归属启动验证超时，已拒绝运行'))},12000);
+ const timer=setTimeout(async()=>{job.cancelled=true;item.state='unknown';item.lastError='Windows Job 启动核验超时';try{if(child.stdin?.writable)child.stdin.write('STOP '+job.name+'\n');if(child.exitCode===null)await new Promise((ok,no)=>{const end=()=>{clearTimeout(t);ok()};const t=setTimeout(()=>{child.removeListener('close',end);no(new Error('cancel timeout'))},10000);child.once('close',end);if(child.exitCode!==null)end()});const members=await jobMembers(item,{fresh:true});if(members&&!members.length&&this.live.get(s.id)===item){this.live.delete(s.id);reject(fail(409,'Windows Job 启动验证超时，取消且已核验清空'));return}}catch{}item.state='unknown';item.lastError='Windows Job 启动取消未确认清空，阻止重启';this.emit({type:'state',serviceId:s.id,state:'unknown'});reject(fail(409,item.lastError))},this.startupTimeoutMs);
  const done=()=>{clearTimeout(timer);resolve()};
  job.onReady=done;if(job.ready)done();
  child.once('error',()=>{clearTimeout(timer);reject(fail(409,'无法创建 Windows Job 宿主'))});
- child.once('close',()=>{clearTimeout(timer);if(!job.ready)reject(fail(409,'Windows Job 未完成归属验证，拒绝运行；请查看日志'))});
+ child.once('close',()=>{clearTimeout(timer);if(!job.ready&&!job.cancelled)reject(fail(409,'无法启动：Windows Job 未完成归属验证，拒绝运行；请查看日志'))});
  });
  // Do not delay returning the spawn acknowledgement: callers may subscribe to exit immediately.
  // Readiness is deliberately independent of spawn acknowledgement.
@@ -125,7 +122,7 @@ export class Runner {
   const item=this.live.get(s.id);if(!item)throw fail(409,'只能停止由当前 A.Manage 实例启动的服务');
   if(item.state==='stopping')throw fail(409,'正在停止');
   if(process.platform==='win32'&&!force){
-   if(windowsWrapper(s)&&!item.job?.ready)throw fail(409,'包装器未由当前管理器独占 Windows Job 确证，拒绝停止');
+   if(!item.job?.ready)throw fail(409,'进程树未由当前管理器独占 Windows Job 确证，拒绝停止');
    if(!item.child.pid||item.child.exitCode!==null||item.child.killed)throw fail(409,'当前直接进程句柄已不可确认，拒绝停止');
    if(item.job){const members=await jobMembers(item,{fresh:true});if(!members?.length)throw fail(409,'无法重新核验当前 Windows Job 归属，拒绝停止')}
   }
@@ -138,7 +135,7 @@ export class Runner {
    if(item.job){let finished;for(let i=0;i<5;i++){finished=await jobMembers(item,{fresh:true});if(finished&&!finished.length)break;await new Promise(r=>setTimeout(r,200))}if(!finished||finished.length)throw fail(409,'Job 宿主已退出，但子进程集合未确认清空')}
    const listeners=knownPorts.length?await windowsListeners():null;if(process.platform==='win32'&&knownPorts.length&&!listeners)throw fail(409,'进程已退出，但监听表读取失败，无法确认端口释放');for(const port of knownPorts){if(await portBusy(port)||listeners?.some(r=>r.port===port)){this.portObservations.set(s.id,{port,busy:true});this.emit({type:'state',serviceId:s.id});throw fail(409,'直接进程已退出，但端口 '+port+' 仍占用，不能确认服务完全停止')}}
    this.portObservations.delete(s.id);this.emit({type:'state',serviceId:s.id,state:'stopped'});return {state:'stopped'};
-  }catch(e){if(this.live.get(s.id)===item){item.state=item.child.killed?'unknown':'running';item.lastError=e.message;this.emit({type:'state',serviceId:s.id,state:item.state})}throw e}finally{this.stopping.delete(s.id)}
+  }catch(e){if(this.live.get(s.id)===item){item.state=item.job||item.child.killed?'unknown':'running';item.lastError=e.message;this.emit({type:'state',serviceId:s.id,state:item.state})}throw e}finally{this.stopping.delete(s.id)}
  }
  async restart(s){
   if(this.restarting.has(s.id)||this.pending.has(s.id)||this.stopping.has(s.id))throw fail(409,'服务正在操作');
