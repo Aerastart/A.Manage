@@ -44,7 +44,7 @@ export class Registry {
   return task;
  }
  // Fixed authoritative progress path, bounded read-only preview; never scan or accept arbitrary paths.
- async projectProgress(projectId){
+ async projectProgress(projectId,{metadataOnly=false}={}){
   const p=this.activeProjects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');
   const base={projectId:p.id,relativePath:'进度/当前推进.md',checkedAt:new Date().toISOString()};
   const fallback=(status,message)=>({...base,status,message,updatedAt:null,size:null,preview:[]});
@@ -77,6 +77,7 @@ export class Registry {
    file=await fs.open(resolved,'r');const actual=await file.stat({bigint:true});
    // Windows path-stat dev is 0 while handle-stat reports volume serial; compare inode plus immutable snapshot fields and recheck path.
    if(!actual.isFile()||actual.ino===0n||actual.ino!==info.ino||(process.platform!=='win32'&&actual.dev!==info.dev)||actual.size!==info.size||actual.mtimeNs!==info.mtimeNs||await fs.realpath(target)!==resolved)return fallback('changed','文件在读取前已变更，请刷新');
+   if(metadataOnly)return {...base,status:'recorded',updatedAt:actual.mtime.toISOString(),size:Number(actual.size),preview:[],message:'仅核验权威文件元数据；查看详情读取有界摘录'};
    const cap=12288,buffer=Buffer.alloc(Number(actual.size>BigInt(cap)?BigInt(cap):actual.size));
    const {bytesRead}=await file.read(buffer,0,buffer.length,0);const end=await file.stat({bigint:true});
    if(end.size!==actual.size||end.mtimeNs!==actual.mtimeNs)return fallback('changed','文件正在更新，请刷新');
@@ -90,6 +91,15 @@ export class Registry {
    if(e instanceof TypeError)return fallback('unreadable','不是有效 UTF-8 文档');
    return fallback('unreadable','无法安全读取权威进度文件');
   }finally{if(file)await file.close().catch(()=>{})}
+ }
+ async progressOverview({offset=0,limit=20}={}){
+  if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>50)throw fail(400,'无效的进度分页');
+  const snapshot=this.activeProjects.slice().map(p=>({id:p.id,name:p.name,category:p.category??null})),page=snapshot.slice(offset,offset+limit),items=new Array(page.length);let cursor=0;
+  await Promise.all(Array.from({length:Math.min(4,page.length)},async()=>{while(cursor<page.length){
+   const i=cursor++,project=page[i];try{const {preview,...metadata}=await this.projectProgress(project.id,{metadataOnly:true});items[i]={...project,...metadata}}
+   catch(e){items[i]={...project,status:e.status===404?'removed':'unreadable',relativePath:null,updatedAt:null,size:null,message:'项目已变化或不可读取',checkedAt:new Date().toISOString()}}
+  }}));
+  return {items,total:snapshot.length,offset,limit,checkedAt:new Date().toISOString()};
  }
  async add(input){if(typeof input.root==='string'&&path.isAbsolute(input.root))this.assertActive({root:input.root});const root=await rootPath(input.root);this.assertActive({root});return this.mutate(async()=>{if(this.projects.some(p=>p.root.toLowerCase()===root.toLowerCase()))throw fail(409,'项目已登记');const category=input.category??null;if(category!==null&&!this.categories.includes(category))throw fail(400,'分类不存在');const project={category,id:id(),name:String(input.name||(path.basename(root).toLowerCase()==='project'?path.basename(path.dirname(root)):path.basename(root))).slice(0,100),root,services:[],createdAt:new Date().toISOString()};this.projects.push(project);try{await this.save()}catch(e){this.projects.splice(this.projects.indexOf(project),1);throw e}return project})}
  async addService(projectId,input){const cwd=await rootPath(input.cwd||this.projects.find(x=>x.id===projectId)?.root||'');return this.mutate(async()=>{const p=this.projects.find(x=>x.id===projectId);if(!p)throw fail(404,'项目不存在');this.assertActive(p);const rel=path.relative(p.root,cwd);if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw fail(400,'服务工作目录必须位于项目根目录内');if(typeof input.executable!=='string'||!input.executable.trim()||/[\r\n\0]/.test(input.executable))throw fail(400,'可执行文件无效');if(!Array.isArray(input.args)||input.args.some(a=>typeof a!=='string'||a.length>4096)||input.args.length>64)throw fail(400,'参数无效');if(p.services.some(s=>serviceCommandKey(s)===serviceCommandKey({...input,cwd})))throw fail(409,'相同启动入口已登记');const s={id:id(),name:String(input.name||input.executable).slice(0,100),cwd,executable:input.executable,args:input.args,port:Number.isInteger(input.port)&&input.port>0&&input.port<65536?input.port:null,createdAt:new Date().toISOString()};if(input.expectedPorts!==undefined){if(!validPorts(input.expectedPorts))throw fail(400,'候选监听端口无效');if(input.expectedPorts.length)s.expectedPorts=[...input.expectedPorts]}p.services.push(s);try{await this.save()}catch(e){p.services.splice(p.services.indexOf(s),1);throw e}return s})}

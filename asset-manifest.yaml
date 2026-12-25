@@ -118,3 +118,14 @@ formal_launcher_diagnostics:
   real_4178: 'prior running manager unchanged, check reports outdated source vs runtime'
   evidence: 'A.dot/manage-launcher-check-results-20261225.json'
   unit: 'runtime revision 1/1; syntax three changed source files'
+
+# 2026-12-25 dashboard development overview and runtime batch read-only check
+dashboard_progress_overview:
+  endpoint: 'GET /api/v1/progress-overview'
+  boundary: 'metadata only; max 50/page, four concurrent, no document body aggregation'
+  monitor_batch_endpoint: 'GET /api/v1/runtime-checks'
+  monitor_boundary: 'read-only max50/page, two concurrent; existing checkService; no start/stop'
+  actual_isolation: 'News/Growing/Link authority metadata and external port observation only; unknown/unverified/no URL'
+  verification: '60/60 complete, ten JS syntax, actual Edge two viewports, temporary registry and real services unchanged'
+  evidence: 'A.dot/manage-overview-batch-browser-results-20261225.json'
+  running_version: '4178 retained prior version; later coordinated upgrade required'

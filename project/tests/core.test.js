@@ -298,3 +298,16 @@ test('runtime revision is a deterministic digest of formal backend sources, not 
  const a=await runtimeRevision(projectRoot),b=await runtimeRevision(projectRoot);
  assert.match(a,/^[a-f0-9]{64}$/);assert.equal(a,b);
 });
+
+test('project progress overview is bounded and metadata-only; pagination and retired isolation apply',async()=>{
+ const d=await mkdtemp(path.join(os.tmpdir(),'am-progress-overview-'));
+ try{
+  const r=new Registry(path.join(d,'registry.json')),a=path.join(d,'A'),b=path.join(d,'B');await mkdir(path.join(a,'进度'),{recursive:true});await mkdir(b);
+  const one=await r.add({root:a,name:'first'}),two=await r.add({root:b,name:'second'});
+  await writeFile(path.join(a,'进度','当前推进.md'),'# fixture body must not appear in metadata');
+  const page=await r.progressOverview({offset:0,limit:1});assert.equal(page.total,2);assert.equal(page.items.length,1);assert.equal(page.items[0].id,one.id);assert.equal(page.items[0].status,'recorded');assert.equal(Object.hasOwn(page.items[0],'preview'),false);assert.ok(page.items[0].updatedAt);
+  const second=await r.progressOverview({offset:1,limit:1});assert.equal(second.items[0].id,two.id);assert.equal(second.items[0].status,'missing');
+  await assert.rejects(r.progressOverview({offset:-1,limit:20}),{status:400});await assert.rejects(r.progressOverview({offset:0,limit:51}),{status:400});
+  r.retiredRoots=[b];assert.equal((await r.progressOverview()).total,1);
+ }finally{await rm(d,{recursive:true,force:true})}
+});

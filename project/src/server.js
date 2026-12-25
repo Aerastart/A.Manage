@@ -64,7 +64,7 @@ async function locked(id,fn,{batch=false}={}){if(serviceLocks.has(id)||(!batch&&
 // Validate the allowlisted assets at startup; requests read the current files.
 for(const name of ['index.html','app.js','style.css']){try{await fs.readFile(path.join(web,name))}catch(e){throw new Error('启动阶段：加载 Web 资源 '+name+' 失败：'+e.message,{cause:e})}}
 // The registry is loaded once; snapshots are materialized only after a change, not per request.
-let portRefresh=null;
+let portRefresh=null;let runtimeBatchBusy=false;
 function refreshPortObservations(){
  if(portRefresh)return portRefresh;
  portRefresh=runner.observePorts(registry.activeProjects.flatMap(p=>p.services)).finally(()=>{portRefresh=null});
@@ -79,7 +79,7 @@ const route=async(req,res)=>{
  const authority=String(req.headers.host||'');if(!['127.0.0.1:'+port,'localhost:'+port,'[::1]:'+port].includes(authority))throw fail(403,'只允许本机地址访问');
  const u=new URL(req.url,'http://localhost');const url=u.pathname;const method=req.method;
  if(url==='/healthz'&&method==='GET'){
-  return json(res,200,{status:'ok',application:'A.Manage',mode:'local-development',version,dataIdentity,runtimeRevision:loadedRevision,runtimePid:process.pid,features:['project-progress','expected-port-checks']});
+  return json(res,200,{status:'ok',application:'A.Manage',mode:'local-development',version,dataIdentity,runtimeRevision:loadedRevision,runtimePid:process.pid,features:['project-progress','expected-port-checks','progress-overview','runtime-batch-check']});
  }
  if(url.startsWith('/api/')){
  if(!originOK(req))throw fail(403,'Origin 不允许');
@@ -106,6 +106,17 @@ const route=async(req,res)=>{
  invalidate();return {results};
  }).finally(()=>{for(const id of ids)batchReservations.delete(id);job.done=true});batchJobs.set(key,job);return json(res,200,await job.promise);
  }
+ if(url==='/api/v1/runtime-checks'&&method==='GET'){
+ const offset=Number(u.searchParams.get('offset')??'0'),limit=Number(u.searchParams.get('limit')??'20');
+ if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>50)throw fail(400,'无效的运行状态分页');
+ if(runtimeBatchBusy)throw fail(409,'已有批量运行检查，请稍后重试');runtimeBatchBusy=true;
+ try{
+  const active=registry.activeProjects.flatMap(p=>p.services.map(s=>({projectId:p.id,serviceId:s.id}))),page=active.slice(offset,offset+limit),results=new Array(page.length);let cursor=0;
+  await Promise.all(Array.from({length:Math.min(2,page.length)},async()=>{while(cursor<page.length){const index=cursor++,item=page[index];try{const {service}=registry.find(item.serviceId);results[index]={...item,check:await checkService(service,runner)}}catch(e){results[index]={...item,error:sanitize(e.message||'检查失败')}}}}));
+  return json(res,200,{results,total:active.length,offset,limit,checkedAt:new Date().toISOString()});
+ }finally{runtimeBatchBusy=false}
+ }
+ if(url==='/api/v1/progress-overview'&&method==='GET'){const offset=Number(u.searchParams.get('offset')??'0'),limit=Number(u.searchParams.get('limit')??'20');return json(res,200,await registry.progressOverview({offset,limit}))}
  if(url==='/api/v1/projects'&&method==='GET'){await refreshPortObservations();return json(res,200,{projects:projectsSnapshot()})}
  if(url==='/api/v1/projects'&&method==='POST'){const project=await registry.add(await read(req));invalidate();return json(res,201,{project})}
  let m=url.match(/^\/api\/v1\/projects\/([^/]+)\/services$/);if(m&&method==='POST'){const service=await registry.addService(m[1],await read(req));invalidate();return json(res,201,{service})}
