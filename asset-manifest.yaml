@@ -63,3 +63,11 @@ owned_windows_job:
   actual_discovery: 'A.News:3302; A.Growing:3102/3103; A.Link:3750 installed console entry'
   real_registry: 'not accessed or modified'
   real_service_and_database: 'not started, stopped or modified'
+
+# 2026-12-25 唯一根启动器
+formal_launcher:
+  path: 'E:\\A\\A.Manage\\A.Manage-启动.cmd'
+  cwd: 'E:\\A\\A.Manage\\project'
+  implementation: 'project/src/launcher.js'
+  former_path: 'project/启动 A.Manage.cmd (archived; removed from formal source)'
+  health: 'existing formal instance 4178 retained; no restart'
