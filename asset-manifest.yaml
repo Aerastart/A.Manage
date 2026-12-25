@@ -129,3 +129,19 @@ dashboard_progress_overview:
   verification: '60/60 complete, ten JS syntax, actual Edge two viewports, temporary registry and real services unchanged'
   evidence: 'A.dot/manage-overview-batch-browser-results-20261225.json'
   running_version: '4178 retained prior version; later coordinated upgrade required'
+
+# Latest actual post-maintenance state overrides earlier historical running-version observations.
+live_cutover_20261225:
+  manager: '4178 PID18928; existing-current; no-browser'
+  runtime_revision: 'd83325d6f7655c62f7ff6c018dbe5a742d81895958d04c9b67765b877003ccfd'
+  registry_sha256: 'FEB681C36504E461370F095C8078094F7C891B9EDBACDFE64892F67D79703994'
+  registry_pre_cutover_backup: 'E:\AI\data\Backups\A.Manage\2026-12-25-统一停启前\registry.json'
+  owned_healthy:
+    - 'News 3302 PID27924'
+    - 'Growing 3102 PID3208 and 3103 PID28168'
+    - 'Link 3750 PID23104; wave8 installed; no-browser'
+    - 'Sync 3801 PID21720 and 3802 PID26492; preview-only writes_disabled'
+  databases: '3301/3304/3101/3104 preserved; pre-stop development transaction/activity counts 0'
+  private_mcp: 'not operated, not tested, no 3.0 switch'
+  actual_evidence: 'A.dot/manage-cutover-final-live-20261225.json; A.dot/manage-cutover-business-readonly.json'
+  boundaries: 'no browser launched; no user authentication/real write/remote transfer/production deployment; user final acceptance pending'
