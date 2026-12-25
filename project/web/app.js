@@ -1,9 +1,8 @@
+import {createActivityLog} from '/modules/activity-log.js';
 const $=s=>document.querySelector(s);const el=(tag,text='',className='')=>{const x=document.createElement(tag);x.textContent=text;x.className=className;return x};
-const output=$('#output');let projectsCache=[];let renderedSnapshot=null;let refreshPending=null;let refreshSeq=0;let lastRefresh=0;const cardKeys=new Map();const checks=new Map();const drafts=new Map();const notices=new Map();const suggestionCache=new Map();const projectJobs=new Set();const serviceJobs=new Set();const detecting=new Set();const detectionErrors=new Map();let logQueue=[];let logTimer=null;let activityEntries=[];
+let projectsCache=[];let renderedSnapshot=null;let refreshPending=null;let refreshSeq=0;let lastRefresh=0;const cardKeys=new Map();const checks=new Map();const drafts=new Map();const notices=new Map();const suggestionCache=new Map();const projectJobs=new Set();const serviceJobs=new Set();const detecting=new Set();const detectionErrors=new Map();
 let eventStream=null;
-const log=x=>{logQueue.push(typeof x==='string'?x:JSON.stringify(x,null,2));if(logQueue.length>200)logQueue.shift();if(logTimer===null)logTimer=setTimeout(()=>{logTimer=null;activityEntries=[...logQueue.reverse(),...activityEntries].slice(0,200);logQueue=[];renderActivity()},100)};
-function renderActivity(){const term=$('#activitySearch').value.trim().toLocaleLowerCase();const errors=$('#activityErrors').checked;const rows=activityEntries.filter(x=>(!term||x.toLocaleLowerCase().includes(term))&&(!errors||/错误|失败|error|failed/i.test(x)));output.textContent=rows.join('\n\n')||'暂无匹配记录'}
-$('#activitySearch').oninput=renderActivity;$('#activityErrors').onchange=renderActivity;
+const {log}=createActivityLog($);
 async function api(url,method='GET',body){const headers={};if(method!=='GET')headers['x-am-action']='confirmed';if(body)headers['content-type']='application/json';if(url.endsWith('/operations')||url==='/api/v1/batch')headers['idempotency-key']=crypto.randomUUID();const res=await fetch(url,{method,headers,body:body?JSON.stringify(body):undefined});const data=await res.json();if(!res.ok)throw Error(data.error||'请求失败');return data}
 const action=async fn=>{try{await fn()}catch(e){log('错误：'+e.message);}};
 async function connect(){

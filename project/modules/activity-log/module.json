@@ -1,0 +1,20 @@
+{
+  "name": "activity-log",
+  "version": "0.1.0",
+  "status": "enabled",
+  "required": true,
+  "dynamicToggle": false,
+  "entry": "ui/activity.js",
+  "exports": [
+    "createActivityLog"
+  ],
+  "permissionBoundary": "Uses only existing host events/errors; renders textContent, no external operation or persisted secrets.",
+  "dependencies": [
+    "Existing host event stream"
+  ],
+  "verification": [
+    "tests/contract.test.js"
+  ],
+  "dataBoundary": "Bounded in-memory view, no new storage.",
+  "hostAsset": "/modules/activity-log.js"
+}

@@ -29,3 +29,5 @@ resources:
     path: "E:\\A\\A.Manage\\project\\modules\\code-scan"
     verified: true
 notes: "2026-12-25 Node22.16.0 语法及40/40回归通过；隔离临时数据实际HTTP五入口200并与基线一致，登记201。不代表正式实例、浏览器视觉、完整生命周期或安全验收。用户使用独立同步工具，不要求 Git 工作目录。"
+
+# 2026-12-25 readiness: existing web/assets and runtime untouched; module = activity-log; actual HTTP and Edge validation using isolated temporary registry.

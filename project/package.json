@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node src/launcher.js",
-    "check": "node --check src/server.js && node --check src/core.js && node --check web/app.js && node --check src/launcher.js && node --check modules/code-scan/service.js && node --check src/shared.js && node --check modules/project-registry/service.js && node --check modules/service-runtime/service.js",
+    "check": "node --check src/server.js && node --check src/core.js && node --check web/app.js && node --check src/launcher.js && node --check modules/code-scan/service.js && node --check src/shared.js && node --check modules/project-registry/service.js && node --check modules/service-runtime/service.js && node --check modules/activity-log/ui/activity.js",
     "test": "node --test tests/*.test.js modules/*/tests/*.test.js",
     "launch": "node src/launcher.js"
   }

@@ -114,8 +114,8 @@ const route=async(req,res)=>{
  if(url==='/api/v1/events'&&method==='GET'){res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache, no-transform','connection':'keep-alive'});res.write(': connected\n\n');const cb=e=>{if(!res.write('data: '+JSON.stringify(e)+'\n\n'))res.destroy()};runner.subscribers.add(cb);const timer=setInterval(()=>{if(!res.write(': heartbeat\n\n'))res.destroy()},15000);res.on('close',()=>{clearInterval(timer);runner.subscribers.delete(cb)});return}
  throw fail(404,'接口不存在')}
  if(method!=='GET')throw fail(405,'不支持的方法');
- const file=url==='/'?'index.html':url.slice(1);if(!['index.html','app.js','style.css'].includes(file))throw fail(404,'资源不存在');
- const content=await fs.readFile(path.join(web,file));res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(content);
+ const file=url==='/'?'index.html':url.slice(1);const activityAsset='modules/activity-log.js';if(!['index.html','app.js','style.css',activityAsset].includes(file))throw fail(404,'资源不存在');
+ const content=await fs.readFile(file===activityAsset?path.resolve(here,'../modules/activity-log/ui/activity.js'):path.join(web,file));res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(content);
 };
 if(!Number.isInteger(port)||port<1||port>65535)throw Error('无效监听端口');
 const server=http.createServer((req,res)=>{route(req,res).catch(e=>{if(!res.headersSent)json(res,e.status||500,{error:sanitize(e.message||'内部错误')});else res.end()})});
